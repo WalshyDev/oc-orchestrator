@@ -891,6 +891,13 @@ class AgentController {
     const runtime = await this.ensureRuntimeForAgent(handle)
     runtimeManager.touchRuntimeActivity(runtime.id)
 
+    const configResult = await runOpenCodeStep('OpenCode command config read', 15_000,
+      (options) => runtime.client.config.get({ directory: handle.directory }, options))
+    const commandConfig = configResult.data?.command?.[command]
+    let variant = commandConfig?.model || commandConfig?.agent ? undefined : handle.variantOverride
+    if (commandConfig && 'variant' in commandConfig && typeof commandConfig.variant === 'string') {
+      variant = commandConfig.variant
+    }
     const model = handle.modelOverride?.providerID
       ? `${handle.modelOverride.providerID}/${handle.modelOverride.modelID}`
       : handle.modelOverride?.modelID
@@ -903,7 +910,7 @@ class AgentController {
         command,
         arguments: args,
         ...(model && { model }),
-        ...(handle.variantOverride && { variant: handle.variantOverride })
+        ...(variant && { variant })
       })
     )
 

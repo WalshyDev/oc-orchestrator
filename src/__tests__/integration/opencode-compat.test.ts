@@ -45,6 +45,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
   let directory: string
   let bridge: InstanceType<typeof EventBridge> | undefined
   const requests: ModelMessage[][] = []
+  const modelOptions: Array<{ model: string; reasoning_effort?: string }> = []
   const events: Array<{ type: string; properties: unknown }> = []
   const held = new Set<ServerResponse>()
   const model = createServer(async (req, res) => {
@@ -52,8 +53,9 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
     for await (const chunk of req) {
       raw += chunk
     }
-    const body = JSON.parse(raw) as { messages: ModelMessage[] }
+    const body = JSON.parse(raw) as { messages: ModelMessage[]; model: string; reasoning_effort?: string }
     requests.push(body.messages)
+    modelOptions.push({ model: body.model, reasoning_effort: body.reasoning_effort })
     const user = body.messages.filter((message) => message.role === 'user').at(-1)
     const text = JSON.stringify(user?.content ?? '')
     const completed = (id: string): boolean =>
@@ -151,6 +153,10 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       small_model: 'compat/compat',
       plugin: [],
       permission: { '*': 'allow', edit: 'ask' },
+      command: {
+        'review-default': { model: 'compat/review', template: 'compat-review-default' },
+        'review-medium': { model: 'compat/review', variant: 'medium', template: 'compat-review-medium' }
+      },
       provider: {
         compat: {
           npm: '@ai-sdk/openai-compatible',
@@ -160,7 +166,15 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
             compat: {
               name: 'Compatibility test',
               tool_call: true,
-              limit: { context: 32000, output: 4096 }
+              limit: { context: 32000, output: 4096 },
+              variants: { max: { reasoningEffort: 'high' } }
+            },
+            review: {
+              name: 'Command test',
+              tool_call: true,
+              limit: { context: 32000, output: 4096 },
+              options: { reasoningEffort: 'medium' },
+              variants: { medium: { reasoningEffort: 'medium' }, max: { reasoningEffort: 'high' } }
             }
           }
         }
@@ -194,6 +208,29 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       message.parts.some((part) => part.type === 'text' && part.text === text)
     )
   }
+
+  it('uses command effort and model defaults without changing the session selection', { timeout: 60_000 }, async () => {
+    const runtime = await runtimeManager.ensureRuntime(directory)
+    const agent = await agentController.launchAgent({ directory, title: 'Command effort', model: 'compat/compat', modelVariant: 'max' })
+
+    for (const [command, variant] of [['review-default', undefined], ['review-medium', 'medium']] as const) {
+      modelOptions.length = 0
+      const result = await agentController.executeCommand(agent.id, command, '') as {
+        info: { providerID: string; modelID: string; variant?: string }
+      }
+      expect(result.info).toMatchObject({ providerID: 'compat', modelID: 'review' })
+      expect(result.info.variant).toBe(variant)
+      expect(modelOptions).toContainEqual({ model: 'review', reasoning_effort: 'medium' })
+    }
+
+    expect(agentController.getAgent(agent.id)).toMatchObject({
+      modelOverride: { providerID: 'compat', modelID: 'compat' },
+      variantOverride: 'max'
+    })
+    await agentController.sendMessage(agent.id, 'compat-resume')
+    await until(() => hasAnswer(runtime.client, agent.sessionId, 'RESUME_OK'))
+    expect(modelOptions).toContainEqual({ model: 'compat', reasoning_effort: 'high' })
+  })
 
   it('persists prompts, streams replies, handles tools and aborts, and resumes after restart', { timeout: 120_000 }, async () => {
     const runtime = await runtimeManager.ensureRuntime(directory)
