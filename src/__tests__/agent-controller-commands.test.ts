@@ -217,6 +217,8 @@ describe('AgentController.executeCommand', () => {
     mocks.sessionSummarize.mockResolvedValue({ data: true })
     mocks.configUpdate.mockReset()
     mocks.configUpdate.mockResolvedValue({ data: undefined })
+    mocks.configGet.mockReset()
+    mocks.configGet.mockResolvedValue({ data: {} })
     mocks.sendToRenderer.mockReset()
     mocks.setPreference.mockClear()
   })
@@ -271,6 +273,34 @@ describe('AgentController.executeCommand', () => {
     expect(mocks.sessionCommand).toHaveBeenCalledWith(expect.objectContaining({
       model: 'local-model',
     }))
+  })
+
+  it.each([
+    ['model defaults', { model: 'anthropic/claude-sonnet-5-5' }, undefined],
+    ['an agent default', { agent: 'reviewer' }, undefined],
+    ['explicit effort', { variant: 'medium' }, 'medium'],
+    ['model defaults with invalid effort', { model: 'anthropic/claude-sonnet-5-5', variant: 42 }, undefined],
+  ])('uses %s from the command instead of the pinned effort', async (_name, config, variant) => {
+    mocks.configGet.mockResolvedValueOnce({ data: { command: { review: { template: 'Review', ...config } } } })
+
+    await agentController.executeCommand('agent-6', 'review', '')
+
+    expect(mocks.sessionCommand).toHaveBeenCalledWith({
+      sessionID: 'command-model-session',
+      directory: '/tmp/project',
+      command: 'review',
+      arguments: '',
+      model: 'openai/gpt-5.6-sol',
+      ...(variant && { variant }),
+    })
+  })
+
+  it('does not execute a command when its config cannot be read', async () => {
+    mocks.configGet.mockRejectedValueOnce(new Error('Config unavailable'))
+
+    await expect(agentController.executeCommand('agent-6', 'review', '')).rejects.toThrow('Config unavailable')
+
+    expect(mocks.sessionCommand).not.toHaveBeenCalled()
   })
 
   it('broadcasts external PR-link updates to the renderer', () => {
@@ -506,11 +536,17 @@ describe('AgentController.executeCommand', () => {
   })
 
   it('keeps the pinned model and effort after a command or compaction uses another model', async () => {
+    mocks.configGet.mockResolvedValueOnce({ data: { command: { review: {
+      template: 'Review',
+      model: 'opencode/luna',
+      variant: 'medium',
+    } } } })
     const commandMessage = {
       id: 'command-model-message',
       sessionID: 'command-model-session',
       role: 'user',
       model: { providerID: 'opencode', modelID: 'luna' },
+      variant: 'medium',
       time: { created: 200 },
     }
     mocks.sessionCommand.mockImplementationOnce(async () => {
@@ -534,6 +570,11 @@ describe('AgentController.executeCommand', () => {
     })
 
     await agentController.executeCommand('agent-6', 'review', '')
+    expect(mocks.configGet).toHaveBeenCalledWith({ directory: '/tmp/project' }, {
+      throwOnError: true,
+      signal: expect.any(AbortSignal),
+    })
+    expect(mocks.sessionCommand).toHaveBeenCalledWith(expect.objectContaining({ variant: 'medium' }))
     // OpenCode emits message.updated again when it adds the turn summary.
     mocks.bridgeEvent?.({ type: 'message.updated', properties: { info: commandMessage } })
     await agentController.compactSession('agent-6')
