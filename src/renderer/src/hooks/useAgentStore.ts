@@ -3567,6 +3567,7 @@ function updateAgentAfterInterruptChange(
     agent.inputReason = pendingStatus === 'needs_input' ? 'question' : undefined
     return
   }
+  if (!markResponded && agent.status === 'needs_input' && agent.inputReason === 'error') return
   if (!markResponded && agent.status !== 'needs_input' && agent.status !== 'needs_approval') return
   agent.status = 'running'
   agent.blockedSince = undefined
