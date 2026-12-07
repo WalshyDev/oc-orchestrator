@@ -11,6 +11,7 @@ import { SettingsModal, type SettingsTabId } from './components/SettingsModal'
 import { CommandPalette } from './components/CommandPalette'
 import { ModelPickerModal } from './components/ModelPickerModal'
 import { getForkedTitle } from '../../shared/project'
+import type { OpenCodeMajor } from '../../shared/opencode'
 import { McpModal } from './components/McpModal'
 import { WorkspaceView } from './components/WorkspaceView'
 import { formatModelName, useAgentStore, setViewedAgentId, type LiveAgent, type LiveMessage } from './hooks/useAgentStore'
@@ -396,6 +397,7 @@ export function App() {
 
       return {
         id: agent.id,
+        runtimeMajor: agent.runtimeMajor,
         sessionId: agent.sessionId,
         name: agent.name,
         projectId: agent.directory,
@@ -948,6 +950,8 @@ export function App() {
           if (shareData.url) {
             await window.api.openExternal(shareData.url)
           }
+        } else if (!shareResult.ok) {
+          window.alert(shareResult.error || 'Could not share this session.')
         }
         return true
       }
@@ -1225,7 +1229,8 @@ Then give me a brief summary of what the previous session was working on and whe
     freshWorktreeConfig?: FreshWorktreeConfig,
     importSession?: ImportSessionConfig,
     labelIds?: string[],
-    prUrl?: string
+    prUrl?: string,
+    runtimeMajor?: OpenCodeMajor
   ) => {
     let launchDirectory = workspace.directory ?? directory
     // Auto-selecting the new agent is only welcome if the user hasn't moved on
@@ -1288,7 +1293,9 @@ Then give me a brief summary of what the previous session was working on and whe
       const importResult = await requireLaunchSession(window.api.importSession({
         sourceSessionId: importSession.sessionId,
         sourceDirectory: importSession.sourceDirectory,
+        sourceRuntimeMajor: importSession.sourceRuntimeMajor,
         targetDirectory: launchDirectory,
+        runtimeMajor,
         title: title || undefined,
         model: model && model !== 'auto' ? model : undefined,
         modelVariant: modelVariant || undefined,
@@ -1327,7 +1334,7 @@ Then give me a brief summary of what the previous session was working on and whe
     const launchPrompt = needsPostLaunchHandling ? undefined : (prompt || undefined)
     const result = await requireLaunchSession(store.launchAgent(
       launchDirectory, launchPrompt, title, model, modelVariant,
-      needsPostLaunchHandling ? undefined : attachments, launchId
+      needsPostLaunchHandling ? undefined : attachments, launchId, runtimeMajor
     ))
 
     const agentId = (result.data as { id: string }).id
@@ -1391,7 +1398,8 @@ Then give me a brief summary of what the previous session was working on and whe
     freshWorktreeConfig?: FreshWorktreeConfig,
     importSession?: ImportSessionConfig,
     labelIds?: string[],
-    prUrl?: string
+    prUrl?: string,
+    runtimeMajor?: OpenCodeMajor
   ) => {
     const launchId = store.beginLaunch({
       directory,
@@ -1408,7 +1416,7 @@ Then give me a brief summary of what the previous session was working on and whe
     const run = () => {
       void runLaunch(
         launchId, workspace, directory, prompt, title, model, modelVariant, worktreeStrategy,
-        attachments, freshWorktreeConfig, importSession, labelIds, prUrl
+        attachments, freshWorktreeConfig, importSession, labelIds, prUrl, runtimeMajor
       ).catch((error) => {
         console.error('[App] Launch failed:', error)
         const unconfirmed = error instanceof UnconfirmedLaunchError
@@ -1490,8 +1498,8 @@ Then give me a brief summary of what the previous session was working on and whe
     }
   }, [store, quickLaunching])
 
-  const handleResumeSession = useCallback(async (directory: string, sessionId: string, title: string) => {
-    const result = await window.api.resumeAgent({ directory, sessionId, title })
+  const handleResumeSession = useCallback(async (directory: string, sessionId: string, title: string, runtimeMajor?: OpenCodeMajor) => {
+    const result = await window.api.resumeAgent({ directory, sessionId, title, runtimeMajor })
     if (!result?.ok) {
       throw new Error(result?.error ?? 'Failed to resume session')
     }

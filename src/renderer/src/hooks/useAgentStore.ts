@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { openCodeEventFields, openCodeEventId, type OpenCodeMajor } from '../../../shared/opencode'
 import type { AgentRetry, AgentStatus } from '../types'
 import type {
   OpenCodeEventPayload,
@@ -162,6 +163,7 @@ interface PendingPermissionSnapshot {
 export interface LiveAgent {
   id: string
   runtimeId: string
+  runtimeMajor?: OpenCodeMajor
   sessionId: string
   directory: string
   name: string
@@ -887,17 +889,17 @@ function resolveSessionIdForEvent(
   runtimeId: string
 ): string | undefined {
   // Try to extract sessionId directly from properties
-  const sessionId = props.sessionID as string | undefined
+  const sessionId = openCodeEventId(props.sessionID)
   if (sessionId) return sessionId
 
   // Try nested info object (message events)
-  const info = props.info as Record<string, unknown> | undefined
-  if (info?.sessionID) return info.sessionID as string
-  if (info?.id) return info.id as string
+  const info = openCodeEventFields(props.info)
+  const infoId = openCodeEventId(info?.sessionID) ?? openCodeEventId(info?.id)
+  if (infoId) return infoId
 
   // Try nested part object (message part events)
-  const part = props.part as Record<string, unknown> | undefined
-  if (part?.sessionID) return part.sessionID as string
+  const partId = openCodeEventId(openCodeEventFields(props.part)?.sessionID)
+  if (partId) return partId
 
   // Fall back to finding agent by runtime
   const agent = findAgentByRuntime(runtimeId)
@@ -1532,15 +1534,23 @@ function notifyIfNeeded(agent: LiveAgent, newStatus: string): void {
 function processEvent(payload: OpenCodeEventPayload): void {
   const { runtimeId, event } = payload
   const { type, properties } = event
-  const props = properties as Record<string, unknown>
+  const props = openCodeEventFields(properties)
+  if (!props) return
 
   // Log every event to the event log
   const resolvedSessionId = resolveSessionIdForEvent(props, runtimeId)
+  const parentSessionId = type.startsWith('session.') ? openCodeEventId(openCodeEventFields(props.info)?.parentID) : undefined
+  const ownerSessionId = parentSessionId ?? resolvedSessionId
+  const owner = ownerSessionId ? findAgentBySession(ownerSessionId) ?? findAgentByChildSession(ownerSessionId) : undefined
+  if (owner?.runtimeId && owner.runtimeId !== runtimeId) return
   if (resolvedSessionId && type !== 'server.heartbeat') {
     logEvent(resolvedSessionId, type, props)
   }
 
   switch (type) {
+    case 'model.updated':
+      invalidateProviderCache()
+      break
     case 'todo.updated': {
       const sessionId = props.sessionID
       if (typeof sessionId !== 'string' || !Array.isArray(props.todos)) break
@@ -2411,16 +2421,13 @@ function processEvent(payload: OpenCodeEventPayload): void {
     }
 
     case 'session.compacted': {
-      // The server compacted the session's context window — old messages and
-      // parts were pruned server-side. Clear local messages so the UI doesn't
-      // show ghost messages that the agent can no longer reference, then
-      // re-fetch the post-compaction transcript.
       const sessionId = props.sessionID as string
       const agent = findAgentBySession(sessionId)
       console.log('[session.compacted] received', { sessionId, agentId: agent?.id })
       if (agent) {
         historyReads.delete(sessionId)
-        state.messages.delete(sessionId)
+        // OpenCode 2 compacts the model context and keeps the saved transcript
+        if (agent.runtimeMajor !== 2) state.messages.delete(sessionId)
         agent.lastActivityAt = Date.now()
         // Compaction resolves ContextOverflowError — the context window now
         // has room for the replayed transcript, so clear the banner.
@@ -2726,11 +2733,23 @@ function handleAgentLaunched(payload: AgentLaunchedPayload): void {
 
   const existingMsgs = state.messages.get(payload.sessionId)
   console.debug(`[handleAgentLaunched] id=${payload.id} session=${payload.sessionId.slice(-8)} existingMsgs=${existingMsgs?.length ?? 'none'} agentExists=${state.agents.has(payload.id)}`)
-  upsertAgent(payload)
+  const existing = state.agents.get(payload.id)
+  const changedMajor = existing && payload.runtimeMajor !== undefined && (existing.runtimeMajor ?? 1) !== payload.runtimeMajor
+  if (changedMajor) {
+    historyReads.delete(payload.sessionId)
+    clearChildSessionsForAgent(payload.id)
+    state.messages.delete(payload.sessionId)
+    state.todos.delete(payload.sessionId)
+    state.eventLog.delete(payload.sessionId)
+    eventLogVersion++
+    state.fileChanges.delete(payload.sessionId)
+    providerDataByAgent.delete(payload.id)
+  }
+  upsertAgent(payload, changedMajor ? 'idle' : undefined)
   // Emit messages alongside agents so any SSE events that arrived before the
   // agent was registered (race between IPC broadcast and SSE delivery) are
   // picked up by the selectedMessages memo in the same render pass.
-  emit({ agents: true, messages: true })
+  emit({ agents: true, messages: true, todos: !!changedMajor })
 
   // A launch means a runtime is now attached. If the initial provider fetch
   // raced with restoration and came back empty (no runtimes yet), retry now
@@ -2748,7 +2767,7 @@ function handleAgentLaunched(payload: AgentLaunchedPayload): void {
     void window.api.getProviders(payload.id).then((result) => {
       if (!result.ok || !result.data) return
       const agent = state.agents.get(payload.id)
-      if (!agent) return
+      if (!agent || agent.runtimeId !== payload.runtimeId) return
       providerDataByAgent.set(payload.id, result.data as ProviderData)
       refreshEffectiveVariant(agent)
       emit({ agents: true })
@@ -2760,7 +2779,7 @@ function handleAgentLaunched(payload: AgentLaunchedPayload): void {
       const config = result.data as { model?: string }
       if (!config.model) return
       const agent = state.agents.get(payload.id)
-      if (!agent) return
+      if (!agent || agent.runtimeId !== payload.runtimeId) return
       if (agent.configuredModelPath) return
       applyConfiguredModel(agent, config.model)
       refreshEffectiveVariant(agent)
@@ -2911,6 +2930,7 @@ function upsertAgent(payload: AgentLaunchedPayload, initialStatus?: AgentStatus)
     id: payload.id,
     launchId: payload.launchId ?? existingAgent?.launchId,
     runtimeId: payload.runtimeId,
+    runtimeMajor: payload.runtimeMajor ?? existingAgent?.runtimeMajor,
     sessionId: payload.sessionId,
     directory: payload.directory,
     name: payload.displayName || existingAgent?.name || (isAutoTitle ? agentName : payload.title.slice(0, 30)),
@@ -3715,10 +3735,26 @@ function waitForAgentSettled(agentId: string, timeoutMs: number): Promise<void> 
   })
 }
 
+function restoreTaskSummaryFromHistory(agent: LiveAgent, history: HistoricalSessionMessage[]): boolean {
+  if (taskSummaryLocked.has(agent.id) ||
+    (agent.taskSummary !== 'Waiting for prompt...' && agent.taskSummary !== 'Fresh session - waiting for prompt...')) return false
+
+  for (let index = history.length - 1; index >= 0; index--) {
+    const entry = history[index]
+    if (entry?.info?.role !== 'user' || entry.info.sessionID !== agent.sessionId || !Array.isArray(entry.parts)) continue
+    const text = entry.parts.find((part) => part?.type === 'text' && !part.synthetic && !part.ignored && part.text?.trim())?.text?.trim()
+    if (!text) continue
+    agent.taskSummary = text.slice(0, 120)
+    persistAgentMeta(agent.id, { taskSummary: agent.taskSummary })
+    return true
+  }
+  return false
+}
+
 function hydrateSessionMessages(agentId: string, options: HistoryReadOptions = {}): Promise<boolean | undefined> {
   const agent = getMutableAgent(agentId)
   if (!agent || !window.api) return Promise.resolve(undefined)
-  const { sessionId } = agent
+  const { sessionId, runtimeMajor } = agent
 
   const pending = historyReads.get(sessionId)
   if (pending) {
@@ -3731,11 +3767,14 @@ function hydrateSessionMessages(agentId: string, options: HistoryReadOptions = {
     ...options,
     promise: Promise.resolve().then(async () => {
       const result = await window.api.getMessages(agentId).catch(() => undefined)
-      if (historyReads.get(sessionId) !== read || state.agents.get(agentId)?.sessionId !== sessionId) return
+      const current = state.agents.get(agentId)
+      if (historyReads.get(sessionId) !== read || current?.sessionId !== sessionId) return
+      if ((current.runtimeMajor ?? 1) !== (runtimeMajor ?? 1)) return
       if (!result?.ok || !Array.isArray(result.data)) return false
       if (result.data.length > 0) {
+        const summaryRestored = restoreTaskSummaryFromHistory(current, result.data)
         hydrateHistoricalMessages(result.data, read)
-        emit({ agents: !read.transcriptOnly, messages: true })
+        emit({ agents: !read.transcriptOnly || summaryRestored, messages: true })
       }
       return true
     }).finally(() => {
@@ -3746,11 +3785,6 @@ function hydrateSessionMessages(agentId: string, options: HistoryReadOptions = {
   return read.promise
 }
 
-/**
- * Re-fetch the session transcript from the server after compaction, since
- * compaction prunes messages server-side and our local cache needs to be
- * replaced with the post-compaction state.
- */
 async function refetchSessionMessages(agentId: string): Promise<void> {
   if (await hydrateSessionMessages(agentId) === undefined) return
   await refetchChildSessions(agentId)
@@ -4331,9 +4365,9 @@ export function useAgentStore(selectedAgentId: string | null = null) {
     handleAgentLaunched(payload)
   }, [])
 
-  const launchAgent = useCallback(async (directory: string, prompt?: string, title?: string, model?: string, modelVariant?: string, attachments?: MessageAttachment[], launchId?: string) => {
+  const launchAgent = useCallback(async (directory: string, prompt?: string, title?: string, model?: string, modelVariant?: string, attachments?: MessageAttachment[], launchId?: string, runtimeMajor?: OpenCodeMajor) => {
     if (!window.api) return
-    const result = await window.api.launchAgent({ directory, prompt, title, model, modelVariant, attachments, launchId })
+    const result = await window.api.launchAgent({ directory, prompt, title, model, modelVariant, attachments, launchId, runtimeMajor })
     if (!result.ok) {
       console.error('Failed to launch agent:', result.error)
     } else if (result.data) {
@@ -4345,6 +4379,7 @@ export function useAgentStore(selectedAgentId: string | null = null) {
         handleAgentLaunched({
           id: data.id,
           runtimeId: data.runtimeId,
+          runtimeMajor: data.runtimeMajor,
           sessionId: data.sessionId,
           directory: data.directory ?? directory,
           projectName: data.projectName ?? (directory.split('/').pop() ?? directory),

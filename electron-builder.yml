@@ -12,6 +12,8 @@ icon: resources/icon.icns
 extraResources:
   - from: scripts/session-identity.mjs
     to: session-identity.mjs
+  - from: scripts/session-identity-v2
+    to: session-identity-v2
   - from: resources/icon.png
     to: icon.png
 mac:

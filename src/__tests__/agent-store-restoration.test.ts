@@ -19,13 +19,14 @@ it('loads a restored agent transcript on selection after the first history read 
   const restored = agents[0]
   const savedMessages = [base.prompt, ...Array.from({ length: 11 }, (_, index) => `Saved message ${index + 1}`)]
   const history = savedMessages.map((text, index) => ({
-    info: { id: `saved-${index}`, sessionID: restored.sessionId, role: index % 2 === 0 ? 'user' : 'assistant', time: { created: index + 1 } },
+    info: { id: `saved-${index}`, sessionID: restored.sessionId, role: index === 0 ? 'user' : 'assistant', time: { created: index + 1 } },
     parts: [{ id: `part-${index}`, type: 'text', text }]
   }))
   api.listAgents = async () => ({ ok: true, data: agents })
   api.getStatuses = async () => ({ ok: true, data: {} })
   const getMessages = vi.fn<typeof api.getMessages>().mockResolvedValue({ ok: false, error: 'Timeout waiting for server to start' })
   const sendMessage = vi.fn<typeof api.sendMessage>()
+  const updateAgentMeta = vi.spyOn(api, 'updateAgentMeta')
   api.getMessages = getMessages
   api.sendMessage = sendMessage
   api.getChildSessions = async () => ({ ok: false, error: 'Runtime unavailable' })
@@ -96,15 +97,56 @@ it('loads a restored agent transcript on selection after the first history read 
     expect(store!.agents[0].runtimeId).toBe(runtimeId)
     expect(store!.agents[0].labelIds).toEqual(['in_review'])
 
+    const legacyRead = Promise.withResolvers<Awaited<ReturnType<typeof getMessages>>>()
+    getMessages.mockClear().mockReturnValueOnce(legacyRead.promise).mockResolvedValue({ ok: true, data: history })
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    await act(async () => onLaunched({ ...restored, taskSummary: 'Waiting for prompt...', runtimeId: 'runtime-v2', runtimeMajor: 2 }))
+    expect(store!.agents[0].taskSummary).toBe(base.prompt)
+    await act(async () => legacyRead.resolve({ ok: true, data: [...history, {
+      info: { id: 'legacy-only', sessionID: restored.sessionId, role: 'assistant', time: { created: 100 } },
+      parts: [{ id: 'legacy-part', type: 'text', text: 'Later OpenCode 1 activity' }]
+    }] }))
+    const migratedTranscript = transcript()
+    expect(migratedTranscript).toContain(savedMessages.at(-1))
+    expect(migratedTranscript).not.toContain('Later OpenCode 1 activity')
+    expect(store!.agents[0].runtimeMajor).toBe(2)
+    await act(async () => onEvent({ runtimeId, event: {
+      type: 'message.updated', properties: { info: { ...last.info, id: 'legacy-live', parentID: history[0].info.id } }
+    } }))
+    expect(store!.getMessagesForSession(restored.sessionId).map(({ id }) => id)).not.toContain('legacy-live')
+
+    const afterCompaction = Promise.withResolvers<Awaited<ReturnType<typeof getMessages>>>()
+    getMessages.mockClear().mockReturnValueOnce(afterCompaction.promise)
+    await act(async () => onEvent({ runtimeId: 'runtime-v2', event: {
+      type: 'session.compacted', properties: { sessionID: restored.sessionId }
+    } }))
+    expect(getMessages.mock.calls).toEqual([[restored.id]])
+    expect(transcript()).toEqual(migratedTranscript)
+    await act(async () => afterCompaction.resolve({ ok: false, error: 'History unavailable' }))
+    expect(transcript()).toEqual(migratedTranscript)
+
     const beforeReset = Promise.withResolvers<Awaited<ReturnType<typeof getMessages>>>()
     getMessages.mockClear().mockResolvedValue({ ok: true, data: [] }).mockReturnValueOnce(beforeReset.promise)
     await act(async () => window.dispatchEvent(new Event('focus')))
     expect(getMessages.mock.calls).toEqual([[restored.id]])
-    expect(transcript()).toEqual([...savedMessages.slice(0, -1), liveText])
+    expect(transcript()).toEqual(migratedTranscript)
 
     await act(async () => onReset({ id: restored.id, sessionId: 'new-session', oldSessionId: restored.sessionId, branchName: '', prompt: '', title: '' }))
     await act(async () => beforeReset.resolve({ ok: true, data: history }))
     expect(transcript()).toEqual([])
+
+    const latestPrompt = 'Prompt sent outside the fleet'
+    getMessages.mockResolvedValue({ ok: true, data: [
+      { info: { id: 'user-1', sessionID: 'new-session', role: 'user', time: { created: 1 } },
+        parts: [{ id: 'text-1', type: 'text', text: 'Earlier prompt' }] },
+      { info: { id: 'user-2', sessionID: 'new-session', role: 'user', time: { created: 2 } },
+        parts: [{ id: 'text-2', type: 'text', text: latestPrompt }] },
+      { info: { id: 'user-3', sessionID: 'new-session', role: 'user', time: { created: 3 } },
+        parts: [{ id: 'text-3', type: 'text', synthetic: true, text: 'Internal context' }] }
+    ] })
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    expect(store!.agents[0].taskSummary).toBe(latestPrompt)
+    expect(updateAgentMeta).toHaveBeenCalledWith(restored.id, { taskSummary: latestPrompt })
   } finally {
     await act(async () => root.unmount())
     vi.useRealTimers()

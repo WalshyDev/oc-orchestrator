@@ -128,7 +128,7 @@ describe('AgentController restoration', () => {
   it('keeps the whole fleet when every runtime fails to start', async () => {
     mocks.getPreference.mockReturnValue(JSON.stringify([
       persistedAgent('agent-1', '/tmp/a'),
-      persistedAgent('agent-2', '/tmp/b')
+      { ...persistedAgent('agent-2', '/tmp/b'), runtimeMajor: 2 }
     ]))
     mocks.ensureRuntime.mockRejectedValue(new Error('opencode not found'))
     const agentController = await loadController()
@@ -140,8 +140,8 @@ describe('AgentController restoration', () => {
     const serialized = mocks.setPreference.mock.calls.at(-1)![1]
     const saved = JSON.parse(serialized)
     expect(saved).toEqual([
-      persistedAgent('agent-1', '/tmp/a'),
-      persistedAgent('agent-2', '/tmp/b')
+      { ...persistedAgent('agent-1', '/tmp/a'), runtimeMajor: 1 },
+      { ...persistedAgent('agent-2', '/tmp/b'), runtimeMajor: 2 }
     ])
 
     mocks.getPreference.mockReturnValue(serialized)

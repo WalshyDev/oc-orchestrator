@@ -1,7 +1,7 @@
 import type { LiveMessage, LiveMessagePart } from '../hooks/useAgentStore'
 import type { Message } from '../types'
 
-export type DisplayToolState = 'running' | 'completed' | 'failed'
+export type DisplayToolState = 'pending' | 'running' | 'completed' | 'failed'
 
 export interface ChildTranscriptEntry {
   id: string
@@ -36,6 +36,7 @@ export function mapToolState(
 ): DisplayToolState {
   if (toolState === 'completed') return 'completed'
   if (toolState === 'error' || toolState === 'failed') return 'failed'
+  if (toolName === 'shell' && toolState === 'pending') return 'pending'
   return toolName === 'task' && !active ? 'failed' : 'running'
 }
 
@@ -290,7 +291,7 @@ export function summarizeChildToolInput(name: string, input: string | undefined)
     }
     const raw = (() => {
       switch (name.toLowerCase()) {
-        case 'bash': return pick('command')
+        case 'bash': case 'shell': return pick('command')
         case 'read': case 'write': case 'edit': return pick('filePath', 'file_path', 'path')
         case 'grep': return pick('pattern')
         case 'glob': return pick('pattern')

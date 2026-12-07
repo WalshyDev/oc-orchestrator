@@ -375,6 +375,7 @@ export function createDemoApi(): OrchestratorApi {
     listPermissions: () => ok([]),
 
     // ── Runtime Operations ──
+    listOpenCodeInstallations: () => ok([]),
     listRuntimes: () => ok([]),
     stopRuntime: noop,
     listAllProviders: () => ok({}),

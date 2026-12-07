@@ -19,6 +19,7 @@ import {
 } from '@phosphor-icons/react'
 import { SelectField } from './SelectField'
 import { ModelSelectField } from './ModelSelectField'
+import { OpenCodeVersionSelect } from './OpenCodeVersionSelect'
 import { PortaledMenu } from './PortaledMenu'
 import {
   DEFAULT_CREATE_PR_PROMPT,
@@ -34,6 +35,7 @@ import {
   type QuickActionSlots,
 } from '../data/settings'
 import { getVariantOptionsForModel, useModelOptions } from '../hooks/useModelOptions'
+import { useOpenCodeInstallations } from '../hooks/useOpenCodeSelection'
 
 const EDITOR_OPTIONS = [
   { value: 'vscode', label: 'VS Code' },
@@ -102,7 +104,9 @@ export function SettingsModal({ onClose, initialTab = 'general', commands = [] }
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab)
   const [settings, setSettings] = useState(loadSettings)
   const [appVersion, setAppVersion] = useState<string>('')
-  const { options: modelOptions, providerData, configModel } = useModelOptions()
+  const installations = useOpenCodeInstallations()
+  const defaultInstallation = installations.find(({ major }) => major === settings.defaultRuntimeMajor) ?? installations[0]
+  const { options: modelOptions, providerData, configModel } = useModelOptions(undefined, undefined, defaultInstallation?.major)
 
   const effortOptions = useMemo(
     () => getVariantOptionsForModel(settings.model, providerData, configModel, settings.modelVariant),
@@ -181,6 +185,14 @@ export function SettingsModal({ onClose, initialTab = 'general', commands = [] }
         <div className="flex-1 overflow-y-auto px-5 py-4">
           {activeTab === 'general' && (
             <div className="flex flex-col gap-5">
+              <OpenCodeVersionSelect
+                installations={installations}
+                value={settings.defaultRuntimeMajor}
+                onChange={(major) => updateSettings({ defaultRuntimeMajor: major })}
+                label="Default OpenCode version"
+                hint="New sessions use this version by default, including QuickStart. Existing sessions keep their version."
+              />
+
               {/* Default Model */}
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-medium text-kumo-subtle uppercase tracking-wide">

@@ -3,16 +3,19 @@ import { X, FolderOpen, CaretDown, Warning, ClockCounterClockwise, CircleNotch, 
 import { ImageAttachmentInput } from './ImageAttachmentInput'
 import { SelectField } from './SelectField'
 import { ModelSelectField } from './ModelSelectField'
+import { OpenCodeVersionSelect } from './OpenCodeVersionSelect'
 import { LabelDropdown } from './LabelDropdown'
 import { PortaledMenu } from './PortaledMenu'
 import { ProjectDirectoryOptions } from './ProjectDirectoryOptions'
 import { recordRecentDirectory, removeRecentDirectory, useRecentDirectories } from '../hooks/useRecentDirectories'
 import { getVariantOptionsForModel, useModelOptions } from '../hooks/useModelOptions'
+import { useOpenCodeInstallations, useOpenCodeSelection } from '../hooks/useOpenCodeSelection'
 import { buildLaunchPrompt, parseLaunchPrUrl } from '../lib/launch-pr-input'
 import { useImageAttachments } from '../hooks/useImageAttachments'
 import { loadSettings } from '../data/settings'
 import type { LabelDefinition, LabelColorKey } from '../types'
-import type { Project, MessageAttachment, ProjectSessionEntry, WorktreeStrategy } from '../types/api'
+import type { Project, MessageAttachment, SessionListEntry, WorktreeStrategy } from '../types/api'
+import type { OpenCodeMajor } from '../../../shared/opencode'
 import type { ChatCommand, AgentConfigItem } from './DetailDrawer'
 
 type ModalTab = 'new' | 'import'
@@ -28,6 +31,7 @@ export interface ImportSessionConfig {
   /** The directory the source session was originally created in. Needed so the
    *  backend can fetch the source transcript from the right project. */
   sourceDirectory: string
+  sourceRuntimeMajor?: OpenCodeMajor
 }
 
 function sanitizePathSegment(value: string, fallback: string): string {
@@ -98,7 +102,7 @@ interface KnownDirectory {
 
 interface LaunchModalProps {
   onClose: () => void
-  onLaunch: (directory: string, prompt?: string, title?: string, model?: string, modelVariant?: string, worktreeStrategy?: string, attachments?: MessageAttachment[], freshWorktreeConfig?: FreshWorktreeConfig, importSession?: ImportSessionConfig, labelIds?: string[], prUrl?: string) => void
+  onLaunch: (directory: string, prompt?: string, title?: string, model?: string, modelVariant?: string, worktreeStrategy?: string, attachments?: MessageAttachment[], freshWorktreeConfig?: FreshWorktreeConfig, importSession?: ImportSessionConfig, labelIds?: string[], prUrl?: string, runtimeMajor?: OpenCodeMajor) => void
   onSelectDirectory: () => Promise<string | null>
   onValidateDirectory?: (dir: string) => Promise<boolean>
   knownDirectories?: KnownDirectory[]
@@ -133,7 +137,10 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
   const [validating, setValidating] = useState(false)
   const [validatedDirectory, setValidatedDirectory] = useState('')
   const modelDirectory = validatedDirectory === directory.trim() ? validatedDirectory : undefined
-  const { options: modelOptions, loading: modelsLoading, providerData, configModel } = useModelOptions(undefined, modelDirectory)
+  const installations = useOpenCodeInstallations()
+  const { runtimeMajor, setRuntimeMajor } = useOpenCodeSelection(installations)
+  const { runtimeMajor: sourceRuntimeMajor, setRuntimeMajor: setSourceRuntimeMajor } = useOpenCodeSelection(installations)
+  const { options: modelOptions, loading: modelsLoading, providerData, configModel } = useModelOptions(undefined, modelDirectory, modelDirectory ? runtimeMajor : undefined)
   const [worktreeRoot, setWorktreeRoot] = useState('')
   const [savedProjects, setSavedProjects] = useState<Project[]>([])
   const [projectsReady, setProjectsReady] = useState(false)
@@ -151,10 +158,10 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
   const [commandPickerIndex, setCommandPickerIndex] = useState(0)
 
   // Import tab state
-  const [importSessions, setImportSessions] = useState<ProjectSessionEntry[]>([])
+  const [importSessions, setImportSessions] = useState<SessionListEntry[]>([])
   const [importLoading, setImportLoading] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
-  const [selectedSession, setSelectedSession] = useState<ProjectSessionEntry | null>(null)
+  const [selectedSession, setSelectedSession] = useState<SessionListEntry | null>(null)
   const [importSearch, setImportSearch] = useState('')
   const [importName, setImportName] = useState('')
   const [importPrompt, setImportPrompt] = useState('')
@@ -163,12 +170,13 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
 
   const trimmedPrompt = prompt.trim().toLowerCase()
 
+  const selectedModel = providerData && !modelOptions.some((option) => option.value === model) ? 'auto' : model
+  const unverifiedEffort = !providerData || (selectedModel === 'auto' && !configModel) ? modelVariant : undefined
   const effortOptions = useMemo(
-    () => getVariantOptionsForModel(model, providerData, configModel, modelVariant),
-    [model, modelVariant, providerData, configModel]
+    () => getVariantOptionsForModel(selectedModel, providerData, configModel, unverifiedEffort),
+    [selectedModel, providerData, configModel, unverifiedEffort]
   )
-
-  const selectedEffort = modelVariant
+  const selectedEffort = selectedModel === model && effortOptions.some((option) => option.value === modelVariant) ? modelVariant : 'auto'
 
   // Only suggest commands while the user is still typing a single-token command
   // (no space or newline yet). Once they add a space, they've committed to that
@@ -431,7 +439,7 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
     const fetchSessions = async () => {
       setImportLoading(true); setImportError(null); setImportSessions([]); setSelectedSession(null)
       try {
-        const result = await window.api.listSessionsByProject(modelDirectory)
+        const result = await window.api.listSessionsByProject(modelDirectory, sourceRuntimeMajor)
         if (cancelled) return
         if (result.ok && result.data) {
           const sorted = [...result.data].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -448,7 +456,7 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
     }
     void fetchSessions()
     return () => { cancelled = true }
-  }, [activeTab, modelDirectory])
+  }, [activeTab, modelDirectory, sourceRuntimeMajor])
 
   // Reset import state when switching tabs
   const clearImportAttachments = importImages.clearAttachments
@@ -522,7 +530,8 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
           ? {
               sessionId: selectedSession.id,
               sessionTitle: selectedSession.title,
-              sourceDirectory: selectedSession.directory
+              sourceDirectory: selectedSession.directory,
+              sourceRuntimeMajor: selectedSession.runtimeMajor ?? sourceRuntimeMajor
             }
           : undefined
 
@@ -544,7 +553,7 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
       const effectiveLabels = labelIds.length > 0 ? labelIds : undefined
 
       const effectiveModelVariant = selectedEffort === 'auto' ? undefined : selectedEffort
-      onLaunch(directory, effectivePrompt, effectiveTitle, model, effectiveModelVariant, worktreeStrategy, effectiveAttachments, freshConfig, importConfig, effectiveLabels, activeTab === 'new' ? prUrl : undefined)
+      onLaunch(directory, effectivePrompt, effectiveTitle, selectedModel, effectiveModelVariant, worktreeStrategy, effectiveAttachments, freshConfig, importConfig, effectiveLabels, activeTab === 'new' ? prUrl : undefined, runtimeMajor)
       recordRecentDirectory(directory)
       void persistProjectSettings(directory.trim(), false)
 
@@ -586,6 +595,9 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Launch Agent"
         className="w-[560px] max-h-[85vh] bg-kumo-elevated border border-kumo-line rounded-xl shadow-2xl flex flex-col"
         onClick={(event) => event.stopPropagation()}
       >
@@ -777,6 +789,22 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
             )}
           </div>
 
+          {activeTab === 'import' && (
+            <OpenCodeVersionSelect installations={installations} value={sourceRuntimeMajor} disabled={launching} label="Source OpenCode version" onChange={(major) => {
+              setSourceRuntimeMajor(major)
+              setSelectedSession(null)
+            }} />
+          )}
+
+          <OpenCodeVersionSelect
+            installations={installations}
+            value={runtimeMajor}
+            onChange={setRuntimeMajor}
+            disabled={launching}
+            label={activeTab === 'import' ? 'Target OpenCode version' : undefined}
+            hint="Applies to this launch."
+          />
+
           {/* ── New Agent Tab ── */}
           {activeTab === 'new' && (
             <>
@@ -785,7 +813,8 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
                 <label className="text-xs font-medium text-kumo-subtle uppercase tracking-wide">Model</label>
                 <div className="relative">
                   <ModelSelectField
-                    value={model}
+                    value={selectedModel}
+                    disabled={modelsLoading}
                     onChange={(value) => { setModel(value); setModelVariant('auto') }}
                     options={modelOptions}
                     searchable
@@ -1077,7 +1106,8 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
                         </label>
                         <div className="relative">
                           <ModelSelectField
-                            value={model}
+                            value={selectedModel}
+                            disabled={modelsLoading}
                             onChange={(value) => { setModel(value); setModelVariant('auto') }}
                             options={modelOptions}
                             searchable

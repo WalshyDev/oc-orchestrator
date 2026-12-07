@@ -11,6 +11,7 @@ import { leaseRegistry } from './lease-registry'
 import { notificationService } from './notification-service'
 import { getAppVersion } from '../version'
 import { folderManager, FolderError } from './folder-manager'
+import type { OpenCodeMajor } from '../../shared/opencode'
 
 /**
  * Localhost HTTP API for external tools (e.g. voice-prompt) to launch and
@@ -35,6 +36,8 @@ interface LaunchBody {
   dir?: string
   prompt?: string
   model?: string
+  modelVariant?: string
+  runtimeMajor?: OpenCodeMajor
   title?: string
   resume?: string
   folderId?: string | null
@@ -353,6 +356,12 @@ async function handleLaunch(
 ): Promise<void> {
   const dir = (body.dir ?? '').trim()
   if (!dir) return sendJson(res, 400, { error: 'bad_request', message: 'dir is required' })
+  if (body.runtimeMajor !== undefined && body.runtimeMajor !== 1 && body.runtimeMajor !== 2) {
+    return sendJson(res, 400, { error: 'bad_request', message: 'runtimeMajor must be 1 or 2' })
+  }
+  if (body.modelVariant !== undefined && typeof body.modelVariant !== 'string') {
+    return sendJson(res, 400, { error: 'bad_request', message: 'modelVariant must be a string' })
+  }
   if (body.folderId !== undefined && body.folderId !== null) folderManager.requireFolder(body.folderId)
 
   // resume + prompt would be ambiguous: do we resume the conversation or
@@ -364,7 +373,7 @@ async function handleLaunch(
       message: 'resume and prompt are mutually exclusive — POST /sessions/:sessionId/prompt after resuming'
     })
   }
-  if (body.resume && body.model) {
+  if (body.resume && (body.model || body.modelVariant)) {
     return sendJson(res, 400, {
       error: 'bad_request',
       message: 'resume and model are mutually exclusive — change models with POST /sessions/:sessionId/prompt'
@@ -397,13 +406,16 @@ async function handleLaunch(
     ? await agentController.resumeAgent({
         directory: canonicalRoot,
         sessionId: body.resume,
-        title: body.title
+        title: body.title,
+        runtimeMajor: body.runtimeMajor
       })
     : await agentController.launchAgent({
         directory: canonicalRoot,
         prompt: body.prompt,
         title: body.title,
-        model: body.model
+        model: body.model,
+        modelVariant: body.modelVariant,
+        runtimeMajor: body.runtimeMajor
       })
 
   const runtime = runtimeManager.getRuntime(handle.runtimeId)

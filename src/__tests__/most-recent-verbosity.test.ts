@@ -7,6 +7,7 @@ import { CollapsibleSubagentProgress, ToolsUsage, type ToolCall } from '../rende
 import { EventLog, type EventEntry } from '../renderer/src/components/EventLog'
 import { saveAgentOutputVerbosity } from '../renderer/src/data/agentSettings'
 import { createDemoApi } from '../renderer/src/demoApi'
+import { mapToolState } from '../renderer/src/lib/subagent-progress'
 import type { AgentRuntime, Message } from '../renderer/src/types'
 
 vi.mock('../renderer/src/hooks/useModelOptions', () => ({
@@ -74,11 +75,12 @@ describe('Most recent output visibility', () => {
   })
 
   it('shows only the latest call in a group and lets earlier calls expand', async () => {
+    const shell: ToolCall = { id: 'test', name: 'shell', state: mapToolState('shell', 'pending', true), timestamp: 2 }
     let message: Message = {
       id: 'tools', role: 'tool-group', content: '2 tool calls', timestamp: 'now',
       toolCalls: [
         { id: 'lint', name: 'bash', state: 'completed', timestamp: 1, input: '{"command":"npm run lint"}', output: 'Lint passed' },
-        { id: 'test', name: 'bash', state: 'running', timestamp: 2, input: '{"command":"npm test"}', output: 'Tests running' }
+        shell
       ]
     }
     const render = async (verbosity: 'recent' | 'all' = 'recent') => {
@@ -89,15 +91,24 @@ describe('Most recent output visibility', () => {
     }
     const outputs = () => [...container.querySelectorAll('pre')].map((element) => element.textContent)
     await render()
+    expect(container.textContent).toContain('Preparing')
+    expect(outputs()).toEqual([])
+
+    message = { ...message, toolCalls: [message.toolCalls![0], {
+      ...shell, state: 'running', input: '{"command":"npm test"}', output: 'Tests running'
+    }] }
+    await render()
     expect(outputs()).toEqual(['$ npm test', 'Tests running'])
     const olderButton = [...container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')]
       .find((button) => button.textContent?.includes('npm run lint'))!
     expect(olderButton.getAttribute('aria-expanded')).toBe('false')
     await act(async () => olderButton.click())
     expect(outputs()).toEqual(['$ npm run lint', 'Lint passed', '$ npm test', 'Tests running'])
-    message = { ...message, toolCalls: message.toolCalls!.map((tool) => ({ ...tool, output: `${tool.output} updated` })) }
+    message = { ...message, toolCalls: message.toolCalls!.map((tool) => tool.id === shell.id
+      ? { ...tool, state: 'completed', output: 'Tests passed' }
+      : { ...tool, output: `${tool.output} updated` }) }
     await render()
-    expect(outputs()).toEqual(['$ npm run lint', 'Lint passed updated', '$ npm test', 'Tests running updated'])
+    expect(outputs()).toEqual(['$ npm run lint', 'Lint passed updated', '$ npm test', 'Tests passed'])
     const groupButton = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!
     await act(async () => groupButton.click())
     expect(outputs()).toEqual([])

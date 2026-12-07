@@ -52,6 +52,7 @@ import { useImageAttachments } from '../hooks/useImageAttachments'
 import { useEditorLabel } from '../hooks/useEditorLabel'
 import { useMostRecentExpansion } from '../hooks/useMostRecentExpansion'
 import { getVariantOptionsForModel, useModelOptions } from '../hooks/useModelOptions'
+import { useOpenCodeInstallations } from '../hooks/useOpenCodeSelection'
 import { StatusBadge } from './StatusBadge'
 import { LabelDropdown } from './LabelDropdown'
 import { ContextUsageIndicator } from './ContextUsageIndicator'
@@ -1061,7 +1062,9 @@ export const DetailDrawer = memo(function DetailDrawer({
               </div>
             )}
 
-            {activeTab === 'todos' && <TodoList todos={todos} />}
+            {activeTab === 'todos' && (agent.runtimeMajor === 2 ? (
+              <p className="p-4 text-sm text-kumo-subtle">OpenCode 2 doesn&apos;t expose a session TODO list.</p>
+            ) : <TodoList todos={todos} />)}
 
             {activeTab === 'files' && (
               <FilesChanged
@@ -1074,6 +1077,7 @@ export const DetailDrawer = memo(function DetailDrawer({
             {activeTab === 'config' && (
               <AgentConfigPanel
                 agent={agent}
+                workspacePath={workspacePath}
                 outputVerbosity={outputVerbosity}
                 onOutputVerbosityChange={handleOutputVerbosityChange}
                 autoRecoverSetting={autoRecoverSetting}
@@ -1831,8 +1835,55 @@ const outputVerbosityDescriptions: Record<OutputVerbosity, string> = {
   all: 'Expand parent tools, events, and subagent transcripts.'
 }
 
+function AgentRuntimeSetting({ agent, sessionId, directory }: { agent: AgentRuntime; sessionId: string; directory: string }) {
+  const installations = useOpenCodeInstallations()
+  const [switching, setSwitching] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const major = agent.runtimeMajor ?? 1
+  const canSwitch = major === 1 && installations.some((installation) => installation.major === 2)
+  const busy = ['starting', 'running', 'stopping', 'needs_approval'].includes(agent.status) ||
+    (agent.status === 'needs_input' && agent.inputReason !== 'error') || agent.compacting
+
+  const switchRuntime = async () => {
+    setSwitching(true)
+    setError(null)
+    try {
+      const result = await window.api.resumeAgent({ directory, sessionId, expectedAgentId: agent.id, runtimeMajor: 2 })
+      if (!result.ok) setError(result.error ?? 'Could not switch to OpenCode 2.')
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSwitching(false)
+    }
+  }
+
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-kumo-subtle">OpenCode version</h3>
+      <p className="text-sm text-kumo-default">OpenCode {major}.x</p>
+      {canSwitch && (
+        <>
+          <button
+            type="button"
+            onClick={() => void switchRuntime()}
+            disabled={busy || switching}
+            className="self-start rounded-md border border-kumo-line px-3 py-1.5 text-xs font-medium text-kumo-default hover:bg-kumo-fill disabled:opacity-40"
+          >
+            {switching ? 'Switching to OpenCode 2...' : 'Switch to OpenCode 2'}
+          </button>
+          <p className="text-[11px] text-kumo-subtle">
+            {busy ? 'Wait for the current turn to finish.' : 'Switching requires the migrated history to match this session.'}
+          </p>
+          {error && <p role="alert" className="text-[11px] text-kumo-danger">{error}</p>}
+        </>
+      )}
+    </section>
+  )
+}
+
 function AgentConfigPanel({
   agent,
+  workspacePath,
   outputVerbosity,
   onOutputVerbosityChange,
   autoRecoverSetting,
@@ -1841,6 +1892,7 @@ function AgentConfigPanel({
   onChangeModel
 }: {
   agent: AgentRuntime
+  workspacePath?: string
   outputVerbosity: OutputVerbosity
   onOutputVerbosityChange: (value: OutputVerbosity) => void
   autoRecoverSetting: AgentAutoRecoverSetting
@@ -1848,7 +1900,7 @@ function AgentConfigPanel({
   onAutoRecoverSettingChange: (value: AgentAutoRecoverSetting) => void
   onChangeModel?: (modelPath: string, variant?: string) => Promise<boolean>
 }) {
-  const { options, loading, providerData, configModel } = useModelOptions(agent.id)
+  const { options, loading, providerData, configModel } = useModelOptions(agent.id, undefined, agent.runtimeMajor)
   const [selectedModel, setSelectedModel] = useState(agent.configuredModelPath ?? agent.model)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -1904,6 +1956,10 @@ function AgentConfigPanel({
 
   return (
     <div className="flex flex-col gap-6 py-2">
+      {workspacePath && agent.sessionId && (
+        <AgentRuntimeSetting key={agent.sessionId} agent={agent} sessionId={agent.sessionId} directory={workspacePath} />
+      )}
+
       <section className="flex flex-col gap-2">
         <div>
           <h3 className="text-xs font-semibold uppercase tracking-wide text-kumo-subtle">Output Detail</h3>
@@ -2187,12 +2243,14 @@ export const MessageBubble = memo(function MessageBubble({
 )
 
 const toolStateStyles: Record<string, string> = {
+  pending: 'text-kumo-subtle',
   failed: 'text-kumo-danger',
   completed: 'text-kumo-success',
   running: 'text-kumo-link'
 }
 
 const toolActivityIndicators = {
+  pending: { Icon: CircleNotch, label: 'Preparing' },
   running: { Icon: CircleNotch, label: 'Running' },
   completed: { Icon: Check, label: 'Completed' },
   failed: { Icon: Warning, label: 'Failed' }
@@ -2215,6 +2273,7 @@ function summarizeToolInput(name: string, input: string | undefined): string | u
     const parsed = JSON.parse(input)
     switch (name.toLowerCase()) {
       case 'bash':
+      case 'shell':
         return parsed.command ? `$ ${parsed.command}` : undefined
 
       case 'read': {

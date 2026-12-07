@@ -62,9 +62,9 @@ export function createCompatTransport(onError: (sessionID: string, error: unknow
   }
 }
 
-export async function readRuntimeHealth(serverUrl: string): Promise<string> {
+export async function readRuntimeHealth(serverUrl: string, headers?: HeadersInit): Promise<string> {
   const health: unknown = await runOpenCodeStep('OpenCode runtime health check', 5_000, async ({ signal }) => {
-    const response = await fetch(`${serverUrl}/global/health`, { signal })
+    const response = await fetch(`${serverUrl}/global/health`, { signal, headers })
     if (!response.ok) throw new Error(`OpenCode health check returned status ${response.status}`)
     return response.json()
   })

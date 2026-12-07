@@ -1,11 +1,17 @@
-import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk/v2/client'
+import { createOpencodeClient } from '@opencode-ai/sdk/v2/client'
 import { app, BrowserWindow } from 'electron'
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { createServer, createConnection } from 'node:net'
-import { homedir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { OpenCodeInstallation, OpenCodeMajor } from '../../shared/opencode'
+import { preferredOpenCodeMajor, SETTINGS_STORAGE_KEY } from '../../shared/settings'
+import { database } from './database'
+import { detectOpenCode, opencodeEnvironment, type OpenCodeExecutable } from './opencode-installations'
+import { createReleasedOpenCode, waitForV2Migration } from './opencode-v2'
+import { prepareV2Database } from './opencode-v2-database'
+import type { RuntimeClient } from './runtime-client'
 import {
   createCompatTransport,
   hasMessagePersistence,
@@ -18,8 +24,10 @@ export interface RuntimeInfo {
   directory: string
   serverUrl: string
   port: number
-  client: OpencodeClient
+  major: OpenCodeMajor
+  client: RuntimeClient
   close: () => void
+  readVersion: () => Promise<string>
   startedAt: number
   lastActivityAt: number
   activeSessions: number
@@ -45,50 +53,10 @@ interface OpencodeServer {
 }
 
 interface OpencodeServerOptions {
-  hostname?: string
+  executable: OpenCodeExecutable
   port: number
   timeout: number
-  signal?: AbortSignal
-  config?: unknown
-  env?: NodeJS.ProcessEnv
-}
-
-function getOpencodePathEntries(): string[] {
-  const currentPath = process.env.PATH?.split(delimiter) ?? []
-  const homeDir = homedir()
-
-  return [
-    ...currentPath,
-    join(homeDir, '.opencode', 'bin'),
-    join(homeDir, '.bun', 'bin'),
-    join(homeDir, '.local', 'bin'),
-    join(homeDir, '.npm-global', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin'
-  ].filter(Boolean)
-}
-
-function getOpencodeSpawnOptions(config: unknown): { command: string; env: NodeJS.ProcessEnv } {
-  const pathEntries = Array.from(new Set(getOpencodePathEntries()))
-  const configuredPath = process.env.OPENCODE_PATH?.trim()
-  const command = configuredPath || 'opencode'
-
-  if (configuredPath && configuredPath.includes('/') && existsSync(configuredPath)) {
-    pathEntries.unshift(dirname(configuredPath))
-  }
-
-  return {
-    command,
-    env: {
-      ...process.env,
-      PATH: Array.from(new Set(pathEntries)).join(delimiter),
-      OPENCODE_SESSION_ID: '',
-      OCO_SESSION_ID: '',
-      OPENCODE_CONFIG_CONTENT: JSON.stringify(config ?? {})
-    }
-  }
+  env: NodeJS.ProcessEnv
 }
 
 function formatOpencodeSpawnError(error: Error, command: string, env: NodeJS.ProcessEnv): Error {
@@ -102,18 +70,14 @@ function formatOpencodeSpawnError(error: Error, command: string, env: NodeJS.Pro
 }
 
 async function createManagedOpencodeServer(options: OpencodeServerOptions): Promise<OpencodeServer> {
-  const hostname = options.hostname ?? '127.0.0.1'
-  const args = ['serve', `--hostname=${hostname}`, `--port=${options.port}`]
-  const { command, env: spawnEnv } = getOpencodeSpawnOptions(options.config)
-  const env = { ...spawnEnv, ...options.env }
-  const proc = spawn(command, args, {
-    signal: options.signal,
-    env
-  })
+  const { command, major } = options.executable
+  const { env, port } = options
+  const proc = spawn(command, ['serve', '--hostname=127.0.0.1', `--port=${port}`], { env })
 
   const url = await new Promise<string>((resolve, reject) => {
     let settled = false
     let output = ''
+    let stdout = ''
 
     const done = (callback: () => void): void => {
       if (settled) return
@@ -127,24 +91,23 @@ async function createManagedOpencodeServer(options: OpencodeServerOptions): Prom
     }, options.timeout)
 
     proc.stdout?.on('data', (chunk) => {
-      output += chunk.toString()
-      const lines = output.split('\n')
+      if (settled) return
+      const text = chunk.toString()
+      output = (output + text).slice(-4096)
+      const lines = (stdout + text).split('\n')
+      stdout = lines.pop()?.slice(-4096) ?? ''
       for (const line of lines) {
-        if (line.startsWith('opencode server listening')) {
-          const match = line.match(/on\s+(https?:\/\/[^\s]+)/)
-          if (!match) {
-            done(() => reject(new Error(`Failed to parse server url from output: ${line}`)))
-            return
-          }
-
-          done(() => resolve(match[1]))
-          return
-        }
+        const match = /^(opencode )?server listening on (http:\/\/127\.0\.0\.1:\d+)$/.exec(line.trim())
+        if (!match) continue
+        if (Boolean(match[1]) !== (major === 1) || match[2] !== `http://127.0.0.1:${port}`) {
+          done(() => reject(new Error(`Unexpected startup banner for OpenCode ${options.executable.version}`)))
+        } else done(() => resolve(match[2]))
+        return
       }
     })
 
     proc.stderr?.on('data', (chunk) => {
-      output += chunk.toString()
+      if (!settled) output = (output + chunk.toString()).slice(-4096)
     })
 
     proc.on('exit', (code) => {
@@ -157,9 +120,6 @@ async function createManagedOpencodeServer(options: OpencodeServerOptions): Prom
       done(() => reject(formatOpencodeSpawnError(error, command, env)))
     })
 
-    options.signal?.addEventListener('abort', () => {
-      done(() => reject(new Error('Aborted')))
-    })
   }).catch((error) => {
     proc.kill()
     throw error
@@ -175,7 +135,7 @@ async function createManagedOpencodeServer(options: OpencodeServerOptions): Prom
 
 /**
  * Manages OpenCode server processes and client connections.
- * One server per project directory — sessions are multiplexed within.
+ * Sessions share a server when their directories and OpenCode versions match.
  */
 class RuntimeManager {
   private runtimes = new Map<string, RuntimeInfo>()
@@ -184,92 +144,140 @@ class RuntimeManager {
   private consecutiveFailures = new Map<string, number>()
   private lastAutoRestart = new Map<string, number>()
   private pendingEnsure = new Map<string, Promise<RuntimeInfo>>()
+  private pendingV2Startup: Promise<unknown> = Promise.resolve()
+
+  async installations(): Promise<OpenCodeInstallation[]> {
+    return (await detectOpenCode()).map(({ major, version }) => ({ major, version }))
+  }
+
+  private defaultMajor(): OpenCodeMajor {
+    const stored = database.getPreference(SETTINGS_STORAGE_KEY)
+    try {
+      return preferredOpenCodeMajor(stored && JSON.parse(stored)?.defaultRuntimeMajor)
+    } catch (error) {
+      console.warn('[RuntimeManager] Could not read the default OpenCode version', { error })
+      return 1
+    }
+  }
 
   /**
    * Start (or reuse) an OpenCode server for a project directory.
    * Returns a RuntimeInfo with the client ready to use.
    */
-  async ensureRuntime(directory: string): Promise<RuntimeInfo> {
-    const existing = this.findByDirectory(directory)
+  async ensureRuntime(directory: string, major?: OpenCodeMajor): Promise<RuntimeInfo> {
+    if (major !== undefined && major !== 1 && major !== 2) throw new Error('Invalid OpenCode version selection')
+    const preferred = major ?? this.defaultMajor()
+    const running = this.findByDirectory(directory, preferred)
+    if (running) return running
+
+    const installed = await detectOpenCode()
+    const selected = installed.find((item) => item.major === preferred) ?? (major === undefined ? installed[0] : undefined)
+    if (!selected) {
+      throw new Error(major === 2 ? 'OpenCode 2 was not found. Install opencode2 or set OPENCODE_V2_PATH.'
+        : 'OpenCode was not found. Install opencode or check OPENCODE_PATH.')
+    }
+    const existing = this.findByDirectory(directory, selected.major)
     if (existing) return existing
 
-    // Deduplicate concurrent calls for the same directory.
-    const pending = this.pendingEnsure.get(directory)
+    const key = `${selected.major}:${directory}`
+    const pending = this.pendingEnsure.get(key)
     if (pending) return pending
 
-    const promise = this.spawnRuntime(directory)
-    this.pendingEnsure.set(directory, promise)
+    // OpenCode 2 performs history migration in its server process
+    const promise = selected.major === 2
+      ? this.pendingV2Startup.catch(() => {}).then(() => this.spawnRuntime(directory, selected))
+      : this.spawnRuntime(directory, selected)
+    if (selected.major === 2) this.pendingV2Startup = promise
+    this.pendingEnsure.set(key, promise)
 
     try {
       return await promise
     } finally {
-      this.pendingEnsure.delete(directory)
+      this.pendingEnsure.delete(key)
     }
   }
 
-  private async spawnRuntime(directory: string): Promise<RuntimeInfo> {
+  private async spawnRuntime(directory: string, executable: OpenCodeExecutable): Promise<RuntimeInfo> {
     console.log(`[RuntimeManager] Starting server for ${directory}`)
 
-    const pluginPath = app.isPackaged
-      ? join(process.resourcesPath, 'session-identity.mjs')
-      : join(app.getAppPath(), 'scripts/session-identity.mjs')
-    const config = { plugin: [pathToFileURL(pluginPath).href] }
+    const scripts = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'scripts')
+    const env = opencodeEnvironment(executable.command)
+    env.OPENCODE_SESSION_ID = ''
+    env.OCO_SESSION_ID = ''
     let port = await this.getAvailablePort()
-    let server = await createManagedOpencodeServer({
-      port,
-      timeout: 15000,
-      config
-    })
-    let client = createOpencodeClient({
-      baseUrl: server.url,
-      directory
-    })
+    const major = executable.major
+    const password = env.OPENCODE_PASSWORD || env.OPENCODE_SERVER_PASSWORD || randomBytes(32).toString('base64url')
+    if (major === 2) {
+      env.OPENCODE_DB = await prepareV2Database(env)
+      env.OPENCODE_PASSWORD = password
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ plugins: [{ package: join(scripts, 'session-identity-v2'),
+        options: { server: `http://127.0.0.1:${port}` } }] })
+    } else {
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ plugin: [pathToFileURL(join(scripts, 'session-identity.mjs')).href] })
+    }
+    let server = await createManagedOpencodeServer({ executable, port, timeout: 15000, env })
+    const headers = env.OPENCODE_SERVER_PASSWORD ? {
+      authorization: 'Basic ' + Buffer.from(`${env.OPENCODE_SERVER_USERNAME || 'opencode'}:${env.OPENCODE_SERVER_PASSWORD}`).toString('base64')
+    } : undefined
+    let client: RuntimeClient
+    let readVersion: () => Promise<string>
     let version: string
     let messagePersistenceCompat = false
     const runtimeId = `runtime-${this.nextId++}`
     try {
-      version = await readRuntimeHealth(server.url)
-      if (!(await hasMessagePersistence(client))) {
-        console.warn(`[RuntimeManager] Enabling message persistence compatibility for OpenCode ${version}`)
-        const { command, env } = getOpencodeSpawnOptions(config)
-        const databasePath = await installMessagePersistenceCompat(command, env)
-        server.close()
-        port = await this.getAvailablePort()
-        server = await createManagedOpencodeServer({
-          port,
-          timeout: 15000,
-          config,
-          env: { OPENCODE_DB: databasePath, OPENCODE_EXPERIMENTAL_WORKSPACES: '1' }
-        })
-        const transport = createCompatTransport((sessionID, error) => {
-          console.error(`[RuntimeManager] Compatibility prompt failed for ${sessionID}`, error)
-          this.broadcastToRenderer('opencode:event', {
-            runtimeId,
-            directory,
-            event: {
-              type: 'session.error',
-              properties: {
-                sessionID,
-                error: { name: 'UnknownError', data: { message: String(error) } }
-              }
-            }
+      if (major === 2) {
+        const released = createReleasedOpenCode(server.url, directory, password)
+        client = released.client
+        readVersion = released.checkHealth
+        version = await readVersion()
+        await waitForV2Migration(released.raw)
+      } else {
+        let legacy = createOpencodeClient({ baseUrl: server.url, directory, headers })
+        readVersion = () => readRuntimeHealth(server.url, headers)
+        version = await readVersion()
+        if (!(await hasMessagePersistence(legacy))) {
+          console.warn(`[RuntimeManager] Enabling message persistence compatibility for OpenCode ${version}`)
+          const databasePath = await installMessagePersistenceCompat(executable.command, env)
+          server.close()
+          port = await this.getAvailablePort()
+          server = await createManagedOpencodeServer({
+            executable,
+            port,
+            timeout: 15000,
+            env: { ...env, OPENCODE_DB: databasePath, OPENCODE_EXPERIMENTAL_WORKSPACES: '1' }
           })
-        })
-        const close = server.close
-        server.close = () => {
-          transport.close()
-          close()
+          const transport = createCompatTransport((sessionID, error) => {
+            console.error(`[RuntimeManager] Compatibility prompt failed for ${sessionID}`, error)
+            this.broadcastToRenderer('opencode:event', {
+              runtimeId,
+              directory,
+              event: {
+                type: 'session.error',
+                properties: {
+                  sessionID,
+                  error: { name: 'UnknownError', data: { message: String(error) } }
+                }
+              }
+            })
+          })
+          const close = server.close
+          server.close = () => {
+            transport.close()
+            close()
+          }
+          legacy = createOpencodeClient({
+            baseUrl: server.url,
+            directory,
+            headers,
+            fetch: transport.fetch
+          })
+          version = await readVersion()
+          if (!(await hasMessagePersistence(legacy))) {
+            throw new Error(`OpenCode ${version} still drops message parts with compatibility enabled`)
+          }
+          messagePersistenceCompat = true
         }
-        client = createOpencodeClient({
-          baseUrl: server.url,
-          directory,
-          fetch: transport.fetch
-        })
-        version = await readRuntimeHealth(server.url)
-        if (!(await hasMessagePersistence(client))) {
-          throw new Error(`OpenCode ${version} still drops message parts with compatibility enabled`)
-        }
-        messagePersistenceCompat = true
+        client = legacy
       }
     } catch (error) {
       server.close()
@@ -281,8 +289,10 @@ class RuntimeManager {
       directory,
       serverUrl: server.url,
       port,
+      major,
       client,
       close: server.close,
+      readVersion,
       startedAt: Date.now(),
       lastActivityAt: Date.now(),
       activeSessions: 0,
@@ -300,6 +310,7 @@ class RuntimeManager {
       directory,
       serverUrl: server.url,
       version,
+      major,
       messagePersistenceCompat
     })
 
@@ -499,7 +510,7 @@ class RuntimeManager {
     console.log(`[RuntimeManager] Restarting runtime ${runtimeId} for ${directory}`)
 
     await this.stopRuntime(runtimeId)
-    return this.ensureRuntime(directory)
+    return this.ensureRuntime(directory, runtime.major)
   }
 
   /**
@@ -564,7 +575,7 @@ class RuntimeManager {
    * Throws if the server is unreachable or returns a non-OK status.
    */
   private async checkHealth(runtime: RuntimeInfo): Promise<void> {
-    runtime.version = await readRuntimeHealth(runtime.serverUrl)
+    runtime.version = await runtime.readVersion()
   }
 
   /**
@@ -585,9 +596,9 @@ class RuntimeManager {
     return this.runtimes.get(runtimeId)
   }
 
-  findByDirectory(directory: string): RuntimeInfo | undefined {
+  findByDirectory(directory: string, major?: OpenCodeMajor): RuntimeInfo | undefined {
     for (const runtime of this.runtimes.values()) {
-      if (runtime.directory === directory) return runtime
+      if (runtime.directory === directory && (major === undefined || runtime.major === major)) return runtime
     }
     return undefined
   }

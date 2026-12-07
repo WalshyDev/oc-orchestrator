@@ -44,6 +44,10 @@ describe('session restoration', () => {
     const options = { directory: '/Users/example', sessionId: 'ses_quick', title: 'QuickStart-random' }
     const original = await controller.resumeAgent(options)
     controller.removeAgent(original.id)
+    mocks.ensureRuntime.mockClear()
+    const staleUpgrade = { ...options, runtimeMajor: 2 as const, expectedAgentId: original.id }
+    await expect(controller.resumeAgent(staleUpgrade)).rejects.toThrow('session is no longer attached')
+    expect(mocks.ensureRuntime).not.toHaveBeenCalled()
     mocks.list.mockResolvedValue({ data: [{ id: options.sessionId, title: options.title, directory: options.directory,
       time: { created: 100, updated: 200 } }] })
     const page = await controller.listSessions(options.directory)
@@ -51,6 +55,9 @@ describe('session restoration', () => {
       directory: options.directory, createdAt: 100, updatedAt: 200 }] })
 
     const restored = await controller.resumeAgent(options)
+    mocks.ensureRuntime.mockClear()
+    await expect(controller.resumeAgent(staleUpgrade)).rejects.toThrow('session is no longer attached')
+    expect(mocks.ensureRuntime).not.toHaveBeenCalled()
     expect(restored.sessionId).toBe('ses_quick')
     expect(restored.directory).toBe('/Users/example')
     expect(controller.getAllAgents()).toEqual([restored])
@@ -73,13 +80,13 @@ describe('session restoration', () => {
 
   it('reads the first real user prompt across message pages, excluding assistant and synthetic text', async () => {
     const recent = Array.from({ length: 100 }, (_, index) => ({
-      info: { id: `msg_${String(index + 10).padStart(3, '0')}`, role: 'user' },
+      info: { id: `msg_${String(index + 10).padStart(3, '0')}`, role: 'user', time: { created: index + 10 } },
       parts: [{ type: 'text', text: 'Later follow-up' }]
     }))
     mocks.messages.mockResolvedValueOnce({ data: recent }).mockResolvedValueOnce({ data: [
-      { info: { id: 'msg_001', role: 'assistant' }, parts: [{ type: 'text', text: 'Assistant text' }] },
-      { info: { id: 'msg_002', role: 'user' }, parts: [{ type: 'text', text: 'Hidden', synthetic: true }] },
-      { info: { id: 'msg_003', role: 'user' }, parts: [
+      { info: { id: 'msg_001', role: 'assistant', time: { created: 1 } }, parts: [{ type: 'text', text: 'Assistant text' }] },
+      { info: { id: 'msg_002', role: 'user', time: { created: 2 } }, parts: [{ type: 'text', text: 'Hidden', synthetic: true }] },
+      { info: { id: 'msg_003', role: 'user', time: { created: 3 } }, parts: [
         { type: 'text', text: 'Ignored', ignored: true }, { type: 'text', text: 'Investigate certificates' },
         { type: 'text', text: 'for this zone' }
       ] }
@@ -97,7 +104,7 @@ describe('session restoration', () => {
     mocks.messages.mockResolvedValueOnce({ error: 'unavailable' })
     await expect(controller.getSessionFirstPrompt('/Users/example', 'missing')).rejects.toThrow('Failed to read session preview')
     mocks.messages.mockResolvedValue({ data: Array.from({ length: 100 }, (_, index) => ({
-      info: { id: `msg_${index}`, role: 'user' }, parts: []
+      info: { id: `msg_${index}`, role: 'user', time: { created: index } }, parts: []
     })) })
     await expect(controller.getSessionFirstPrompt('/Users/example', 'ses_quick')).rejects.toThrow('pagination did not advance')
   })
@@ -107,7 +114,7 @@ describe('session restoration', () => {
     mocks.messages.mockImplementation(async () => {
       const pageId = page++
       return { data: Array.from({ length: 100 }, (_, index) => ({
-        info: { id: `msg_${pageId}_${index}`, role: 'user' },
+        info: { id: `msg_${pageId}_${index}`, role: 'user', time: { created: index } },
         parts: [{ type: 'text', text: 'A later prompt' }]
       })) }
     })

@@ -1,7 +1,7 @@
-import type { OpencodeClient } from '@opencode-ai/sdk/v2/client'
+import type { RuntimeClient } from './runtime-client'
 
 export async function collectChildSessionIds(
-  client: OpencodeClient,
+  client: RuntimeClient,
   rootSessionId: string,
   directory: string
 ): Promise<Set<string>> {
@@ -24,7 +24,7 @@ export async function collectChildSessionIds(
 }
 
 export async function buildSessionOwnerIndex(
-  client: OpencodeClient,
+  client: RuntimeClient,
   roots: Array<{ agentId: string; sessionId: string }>,
   directory: string
 ): Promise<{ owners: Map<string, string>; incompleteAgentIds: Set<string> }> {
@@ -60,7 +60,7 @@ const SETTLED_TOOL_STATUSES = new Set(['completed', 'error'])
 export async function dropSettledToolRequests<
   T extends { sessionID: string; tool?: { messageID: string; callID: string } }
 >(
-  client: OpencodeClient,
+  client: RuntimeClient,
   requests: T[],
   directory: string
 ): Promise<T[]> {
@@ -84,7 +84,7 @@ export async function dropSettledToolRequests<
 }
 
 export async function collectChildSessionTranscripts(
-  client: OpencodeClient,
+  client: RuntimeClient,
   rootSessionId: string,
   directory: string
 ): Promise<{ sessions: Array<{ info: unknown; messages: unknown }>; complete: boolean }> {

@@ -3,12 +3,14 @@ import { formatResponseMetadata } from '../lib/transcript-metadata'
 import type { ToolCall } from './ToolsUsage'
 
 const stateStyles: Record<ToolCall['state'], string> = {
+  pending: 'bg-kumo-fill text-kumo-subtle border-kumo-line',
   running: 'bg-kumo-interact/12 text-kumo-link border-kumo-interact/25',
   completed: 'bg-kumo-success/12 text-kumo-success border-kumo-success/25',
   failed: 'bg-kumo-danger/10 text-kumo-danger border-kumo-danger/20'
 }
 
 const stateLabels: Record<ToolCall['state'], string> = {
+  pending: 'Preparing',
   running: 'Running',
   completed: 'Completed',
   failed: 'Failed'

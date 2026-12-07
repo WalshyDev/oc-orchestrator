@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { app } from 'electron'
 import { createOpencodeClient } from '@opencode-ai/sdk/v2/client'
+import { database } from '../main/services/database'
 import {
   createCompatTransport,
   hasMessagePersistence,
@@ -38,6 +39,10 @@ vi.mock('../main/services/opencode-compat', () => ({
   createCompatTransport: vi.fn(() => ({ fetch: vi.fn(), close: vi.fn() }))
 }))
 vi.mock('node:child_process', () => ({
+  execFile: vi.fn((command: string, _args: string[], _options: unknown, done: (error: Error | null, output?: { stdout: string }) => void) => {
+    if (command === 'opencode') done(null, { stdout: '1.18.35\n' })
+    else done(Object.assign(new Error('Executable not found'), { code: 'ENOENT' }))
+  }),
   spawn: vi.fn((_command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
     const child = Object.assign(new EventEmitter(), {
       stdout: new PassThrough(),
@@ -57,6 +62,9 @@ vi.mock('node:child_process', () => ({
 beforeEach(() => {
   vi.clearAllMocks()
   children.length = 0
+  vi.spyOn(database, 'getPreference').mockReturnValue(undefined)
+  vi.stubEnv('OPENCODE_PATH', 'opencode')
+  vi.stubEnv('OPENCODE_V2_PATH', 'opencode2')
   vi.mocked(readRuntimeHealth).mockResolvedValue('2.0-test')
   vi.mocked(installMessagePersistenceCompat).mockResolvedValue('/test/opencode.db')
 })

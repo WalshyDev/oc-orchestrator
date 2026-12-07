@@ -1,9 +1,12 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { X, FolderOpen, CaretDown, ClockCounterClockwise, CircleNotch, ChatCircleDots } from '@phosphor-icons/react'
 import type { Project, SessionListEntry } from '../types/api'
+import type { OpenCodeMajor } from '../../../shared/opencode'
+import { OpenCodeVersionSelect } from './OpenCodeVersionSelect'
 import { PortaledMenu } from './PortaledMenu'
 import { ProjectDirectoryOptions } from './ProjectDirectoryOptions'
 import { recordRecentDirectory, removeRecentDirectory, useRecentDirectories } from '../hooks/useRecentDirectories'
+import { useOpenCodeInstallations, useOpenCodeSelection } from '../hooks/useOpenCodeSelection'
 import { matchesSessionSearch } from '../lib/session-browser'
 
 interface KnownDirectory {
@@ -14,7 +17,7 @@ interface KnownDirectory {
 
 interface SessionBrowserProps {
   onClose: () => void
-  onResume: (directory: string, sessionId: string, title: string) => void
+  onResume: (directory: string, sessionId: string, title: string, runtimeMajor?: OpenCodeMajor) => Promise<void>
   onSelectDirectory: () => Promise<string | null>
   knownDirectories?: KnownDirectory[]
 }
@@ -22,6 +25,10 @@ interface SessionBrowserProps {
 interface PromptPreview {
   text?: string
   error?: string
+}
+
+function previewKey(session: SessionListEntry): string {
+  return `${session.runtimeMajor ?? ''}:${session.id}`
 }
 
 function previewText(preview?: PromptPreview): string {
@@ -58,6 +65,8 @@ export function SessionBrowser({
   knownDirectories
 }: SessionBrowserProps) {
   const [directory, setDirectory] = useState('')
+  const installations = useOpenCodeInstallations()
+  const { runtimeMajor, setRuntimeMajor } = useOpenCodeSelection(installations)
   const [sessions, setSessions] = useState<SessionListEntry[]>([])
   const [homeDirectory, setHomeDirectory] = useState('')
   const [sessionSearch, setSessionSearch] = useState('')
@@ -146,7 +155,7 @@ export function SessionBrowser({
       setPreviews(previewCache.current)
 
       try {
-        const result = await window.api.listSessions(directory.trim(), limit)
+        const result = await window.api.listSessions(directory.trim(), limit, runtimeMajor)
         if (cancelled) return
 
         if (result.ok && result.data) {
@@ -167,7 +176,7 @@ export function SessionBrowser({
 
     void fetchSessions()
     return () => { cancelled = true }
-  }, [directory, limit])
+  }, [directory, limit, runtimeMajor])
 
   useEffect(() => {
     let cancelled = false
@@ -175,23 +184,24 @@ export function SessionBrowser({
     const loadPreviews = async () => {
       while (!cancelled && next < sessions.length) {
         const session = sessions[next++]
-        const cached = previewCache.current[session.id]
+        const key = previewKey(session)
+        const cached = previewCache.current[key]
         if (cached) {
-          setPreviews((current) => ({ ...current, [session.id]: cached }))
+          setPreviews((current) => ({ ...current, [key]: cached }))
           continue
         }
         try {
-          const result = await window.api.getSessionFirstPrompt(session.directory, session.id)
+          const result = await window.api.getSessionFirstPrompt(session.directory, session.id, session.runtimeMajor)
           const preview = result.ok
             ? { text: result.data ?? '' }
             : { error: result.error ?? 'Could not load first prompt' }
-          previewCache.current = { ...previewCache.current, [session.id]: preview }
+          previewCache.current = { ...previewCache.current, [key]: preview }
           if (cancelled) return
-          setPreviews((current) => ({ ...current, [session.id]: preview }))
+          setPreviews((current) => ({ ...current, [key]: preview }))
         } catch (err) {
           const preview = { error: String(err) }
-          previewCache.current = { ...previewCache.current, [session.id]: preview }
-          if (!cancelled) setPreviews((current) => ({ ...current, [session.id]: preview }))
+          previewCache.current = { ...previewCache.current, [key]: preview }
+          if (!cancelled) setPreviews((current) => ({ ...current, [key]: preview }))
         }
       }
     }
@@ -200,11 +210,11 @@ export function SessionBrowser({
   }, [sessions])
 
   const filteredSessions = useMemo(() => sessions.filter((session) =>
-    matchesSessionSearch(session, previews[session.id]?.text ?? '', sessionSearch)
+    matchesSessionSearch(session, previews[previewKey(session)]?.text ?? '', sessionSearch)
   ), [sessions, previews, sessionSearch])
-  const pendingPreviews = sessions.filter((session) => !previews[session.id]).length
-  const failedPreviews = sessions.filter((session) => previews[session.id]?.error).length
-  let emptyMessage = 'No sessions outside the fleet found in this directory.'
+  const pendingPreviews = sessions.filter((session) => !previews[previewKey(session)]).length
+  const failedPreviews = sessions.filter((session) => previews[previewKey(session)]?.error).length
+  let emptyMessage = 'No sessions available to restore in this directory.'
   if (pendingPreviews > 0) emptyMessage = 'Searching first prompts...'
   else if (sessions.length > 0) emptyMessage = 'No matching sessions.'
 
@@ -228,7 +238,7 @@ export function SessionBrowser({
   const handleResume = useCallback(async (session: SessionListEntry) => {
     setResuming(session.id)
     try {
-      await onResume(session.directory, session.id, session.title)
+      await onResume(session.directory, session.id, session.title, session.runtimeMajor)
       recordRecentDirectory(session.directory)
       onClose()
     } catch (err) {
@@ -366,6 +376,12 @@ export function SessionBrowser({
             </div>
           </div>
 
+          <OpenCodeVersionSelect installations={installations} value={runtimeMajor} disabled={resuming !== null} onChange={(major) => {
+            setLimit(100)
+            setSessions([])
+            setRuntimeMajor(major)
+          }} />
+
           {/* Sessions List */}
           {hasDirectory && (
             <div className="flex flex-col gap-1.5 min-h-0 flex-1">
@@ -380,7 +396,8 @@ export function SessionBrowser({
                 className="w-full rounded-md border border-kumo-line bg-kumo-control px-3 py-2 text-xs text-kumo-default outline-none focus:border-kumo-ring"
               />
               <p className="text-[11px] text-kumo-subtle">
-                Sessions already in the fleet are hidden. Search covers loaded sessions; load more to find older ones.
+                {runtimeMajor === 2 ? 'Switch to OpenCode 2 uses the migrated history for an existing fleet row. ' : ''}
+                Search covers loaded sessions; load more to find older ones.
               </p>
               {!loading && pendingPreviews > 0 && (
                 <p className="text-[11px] text-kumo-subtle">Loading first prompts for {pendingPreviews} sessions...</p>
@@ -420,8 +437,8 @@ export function SessionBrowser({
                         <div className="text-sm text-kumo-default font-medium truncate">
                           {session.title}
                         </div>
-                        <p className="text-xs text-kumo-subtle line-clamp-2 mt-1 whitespace-pre-wrap" title={previews[session.id]?.text ?? previews[session.id]?.error}>
-                          {previewText(previews[session.id])}
+                        <p className="text-xs text-kumo-subtle line-clamp-2 mt-1 whitespace-pre-wrap" title={previews[previewKey(session)]?.text ?? previews[previewKey(session)]?.error}>
+                          {previewText(previews[previewKey(session)])}
                         </p>
                         <div className="text-[11px] text-kumo-subtle font-mono truncate mt-1" title={session.directory}>{session.directory}</div>
                         <div className="flex items-center gap-2 text-[11px] text-kumo-subtle mt-0.5">
@@ -440,7 +457,7 @@ export function SessionBrowser({
                         {resuming === session.id ? (
                           <CircleNotch size={12} className="animate-spin" />
                         ) : (
-                          'Restore'
+                          session.upgradeFromV1 ? 'Switch to OpenCode 2' : 'Restore'
                         )}
                       </button>
                     </div>

@@ -32,11 +32,17 @@ Desktop app for running and supervising 10+ concurrent [OpenCode](https://github
 npm install -g oc-orchestrator
 ```
 
-Requires [OpenCode](https://github.com/anomalyco/opencode) to be installed and available in your PATH (or set `OPENCODE_PATH`).
+Requires [OpenCode](https://github.com/anomalyco/opencode) 1 or 2.
 
 ### OpenCode versions
 
-Set `OPENCODE_PATH` to the executable for either official OpenCode v1 or the `2.0` branch. OCO checks message persistence at startup with a temporary session that it deletes without calling a model. If the runtime drops message parts, OCO installs the `oco_message_part_compat_v1` trigger in that runtime's SQLite database and restarts it with event journaling enabled. The trigger remains in the database and saves parts within OpenCode's own transactions. OCO also keeps prompt requests open in the background for these runtimes. Working runtimes use their native prompt API. This doesn't migrate sessions between v1 and v2 databases or recover parts that were already lost.
+OCO checks the versions reported by `opencode` and `opencode2`. Set `OPENCODE_PATH` or `OPENCODE_V2_PATH` to use a specific executable. OCO also looks for `opencode-v2` if it reports a 2.x version. When both versions are installed, **Default OpenCode version** in General Settings selects the version for new sessions. It starts on OpenCode 1. Choose **OpenCode version** in **Launch Agent** to override it for that launch. If only one version is installed, OCO uses that version for new sessions. Each agent keeps its version across restarts, and agents can use both versions in the same directory.
+
+OCO checks message persistence on the OpenCode 1 API without calling a model. If the runtime drops message parts, OCO installs the `oco_message_part_compat_v1` SQLite trigger, restarts the runtime with event journaling enabled, and keeps prompt requests open in the background. This also applies to preview builds that use the OpenCode 1 API.
+
+OpenCode 2 uses a separate database. If its database doesn't exist, OCO takes a snapshot of the OpenCode 1 database, including committed changes in the SQLite write ahead log, and lets OpenCode 2 migrate it. The original database stays in use by OpenCode 1. Later OpenCode 1 turns and sessions don't sync into an existing OpenCode 2 database. Sign in to OAuth backed MCP servers again in OpenCode 2 if they report that they need authentication.
+
+Session sharing, tool ID lists, in app runtime config edits, and the session todo list are available in OCO on OpenCode 1. For OpenCode 2, edit the OpenCode config file and use **View > Force Reload**.
 
 ## Run
 
@@ -53,6 +59,8 @@ Search covers the sessions loaded so far. Choose **Load more sessions** for olde
 Select **Restore** to bring the original conversation back into the fleet.
 First prompt previews stop after 50 message pages or 15 seconds. If a preview
 can't load, the browser reports that prompt search is incomplete for that session.
+
+To move a tracked OpenCode 1 session to OpenCode 2, open the agent's **Config** tab and choose **Switch to OpenCode 2**. You can also select OpenCode 2 in the browser and choose **Switch to OpenCode 2** on the migrated session. The switch keeps the session ID, migrated history, and fleet row. Let the OpenCode 1 session finish first and release any external lease. OCO checks the OpenCode 1 session even if its server has stopped. If either copy has changed since the snapshot, keep using the OpenCode 1 row.
 
 OCO lists sessions through the OpenCode server. The session and its directory must
 still exist. Removing a worktree session can also remove its worktree, so this
@@ -127,6 +135,8 @@ This repo currently installs dependencies with `legacy-peer-deps=true` via `.npm
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `OPENCODE_PATH` | system PATH | Path to opencode binary |
+| `OPENCODE_V2_PATH` | `opencode2` on PATH | Path to the OpenCode 2 binary |
+| `OPENCODE_V2_DB` | `opencode-v2.db` in the OpenCode data directory | OpenCode 2 database. Use a different file from `OPENCODE_DB` |
 | `OC_ORCHESTRATOR_DB_PATH` | `~/.oc-orchestrator/data.db` | SQLite database location |
 | `OC_ORCHESTRATOR_WORKTREE_ROOT` | `~/.oc-orchestrator/worktrees` | Worktree root directory |
 | `OC_ORCHESTRATOR_LOG_LEVEL` | `info` | Log level (debug, info, warn, error) |
@@ -139,7 +149,7 @@ The main process writes the current launch's logs to `~/.oc-orchestrator/latest.
 
 ## Architecture
 
-Electron + React + TypeScript. SQLite for local persistence. Communicates with OpenCode servers via the `@opencode-ai/sdk`.
+Electron + React + TypeScript. SQLite for local persistence. OCO uses `@opencode-ai/sdk` for OpenCode 1 and `@opencode/client` for OpenCode 2.
 
 - **Main process** — runtime management, agent controller, event bridge, database
 - **Renderer** — React 19 with TailwindCSS 4, central state via `useSyncExternalStore`
@@ -177,7 +187,7 @@ Every request except `GET /health` requires `Authorization: Bearer <token>` wher
 | Method | Path | Body | Returns |
 |--------|------|------|---------|
 | `GET` | `/health` | — | `{ ok, version, pid }` |
-| `POST` | `/sessions` | `{ dir, prompt?, model?, title?, resume?, folderId? }` | `{ agentId, sessionId, runtimeUrl, directory, folderId, leaseId, leaseExpiresAt, initialPromptError? }` |
+| `POST` | `/sessions` | `{ dir, prompt?, model?, modelVariant?, runtimeMajor?, title?, resume?, folderId? }` | `{ agentId, sessionId, runtimeUrl, directory, folderId, leaseId, leaseExpiresAt, initialPromptError? }` |
 | `GET` | `/sessions` | — | `{ sessions: [{ agentId, sessionId, directory, title, folderId }] }` |
 | `GET` | `/folders` | — | `{ folders: [{ id, name, sortOrder }] }` |
 | `POST` | `/folders` | `{ name }` | `{ id, name, sortOrder }` (201) |
@@ -194,9 +204,11 @@ Every request except `GET /health` requires `Authorization: Bearer <token>` wher
 
 `POST /sessions` requires `dir` to be a git repository — non-git paths are rejected with `400 not_a_git_repo`. The directory is normalized to its canonical repo root before any agent or project work happens, and that canonical root is what gets returned in the response (and is what you should pass to `opencode attach --dir`).
 
+Set `runtimeMajor` to `1` or `2`. If you omit it, OCO uses the tracked row's version on resume and the General Settings default for new sessions. Pass `runtimeMajor: 2` with `resume` to switch a tracked session to its migrated copy.
+
 Check `initialPromptError` even when `POST /sessions` succeeds. If present, the session was created but OCO couldn't confirm the initial prompt submission. Attach to the returned session and check its transcript before sending the prompt again. Creating another session or automatically resending may duplicate work.
 
-`resume` is mutually exclusive with `prompt` and `model`; combining them returns `400 bad_request`. To resume and then send a message, call `POST /sessions { dir, resume }` followed by `POST /sessions/:sessionId/prompt { text }`.
+Combining `resume` with `prompt`, `model`, or `modelVariant` returns `400 bad_request`. To resume and then send a message, call `POST /sessions { dir, resume }` followed by `POST /sessions/:sessionId/prompt { text }`.
 
 ### Folder assignment for handoffs
 
@@ -235,7 +247,7 @@ Send `X-OCO-Source: <label>` to identify the calling tool. The label appears in 
 
 Refreshing a lease whose underlying session has been removed from OCO returns `410 session_gone` and drops the lease — that prevents a forgotten refresher from pinning a runtime alive after its session has gone away.
 
-### Example: voice-prompt → OCO + TUI
+### Example: voice prompt with OCO and the OpenCode 1 TUI
 
 ```bash
 #!/usr/bin/env bash
@@ -273,6 +285,8 @@ trap "kill $REFRESHER 2>/dev/null; \
 # approving permissions in OCO unblocks prompts the TUI sent.
 exec opencode attach "$RUNTIME_URL" --session "$SESSION_ID" --dir "$WORKDIR"
 ```
+
+For OpenCode 2, start OCO with `OPENCODE_PASSWORD` set and pass the same value when running `opencode2 --server "$RUNTIME_URL" --session "$SESSION_ID" "$WORKDIR"`. OCO generates a private password if you leave `OPENCODE_PASSWORD` unset.
 
 ## License
 

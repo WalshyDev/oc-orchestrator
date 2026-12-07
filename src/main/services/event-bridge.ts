@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron'
-import type { OpencodeClient } from '@opencode-ai/sdk/v2/client'
+import type { RuntimeClient } from './runtime-client'
 import { runtimeManager } from './runtime-manager'
 
 const INITIAL_BACKOFF_MS = 1_000
@@ -25,7 +25,7 @@ export class EventBridge {
   constructor(
     private runtimeId: string,
     private directory: string,
-    private client: OpencodeClient,
+    private client: RuntimeClient,
     private onEvent?: (event: { type: string; properties: unknown }) => void
   ) {}
 
@@ -71,7 +71,7 @@ export class EventBridge {
     try {
       const result = await this.client.event.subscribe({
         directory: this.directory
-      })
+      }, { signal: this.abortController?.signal })
 
       // Connection succeeded — reset backoff state
       this.isReconnecting = false
