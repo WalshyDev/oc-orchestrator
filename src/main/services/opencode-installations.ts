@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import type { OpenCodeInstallation, OpenCodeMajor } from '../../shared/opencode'
 
 const runFile = promisify(execFile)
+const INSTALLATION_CACHE_MS = 5_000
 
 export interface OpenCodeExecutable extends OpenCodeInstallation {
   command: string
@@ -26,18 +27,23 @@ export function opencodeEnvironment(command: string): NodeJS.ProcessEnv {
 }
 
 let pending: Promise<OpenCodeExecutable[]> | undefined
+let cached: { installations: OpenCodeExecutable[]; expiresAt: number } | undefined
 
 export function detectOpenCode(): Promise<OpenCodeExecutable[]> {
   if (pending) return pending
+  if (cached && Date.now() < cached.expiresAt) return Promise.resolve(cached.installations)
   const primary = process.env.OPENCODE_PATH?.trim() || 'opencode'
   const v2 = process.env.OPENCODE_V2_PATH?.trim() || 'opencode2'
   pending = Promise.all([
     inspect(primary),
     ...(v2 === primary ? [] : [inspect(v2, 2)]),
     ...(!process.env.OPENCODE_V2_PATH && v2 !== primary && primary !== 'opencode-v2' ? [inspect('opencode-v2', 2)] : [])
-  ]).then((results) => results.filter((item): item is OpenCodeExecutable => !!item)
-    .filter((item, index, all) => all.findIndex((other) => other.major === item.major) === index))
-    .finally(() => { pending = undefined })
+  ]).then((results) => {
+    const installations = results.filter((item): item is OpenCodeExecutable => !!item)
+      .filter((item, index, all) => all.findIndex((other) => other.major === item.major) === index)
+    cached = { installations, expiresAt: Date.now() + INSTALLATION_CACHE_MS }
+    return installations
+  }).finally(() => { pending = undefined })
   return pending
 }
 
@@ -52,7 +58,10 @@ async function inspect(command: string, expected?: OpenCodeMajor): Promise<OpenC
     if (version.startsWith('2.')) major = 2
     else if (version.startsWith('1.') || version.startsWith('0.0.0-compat-')) major = 1
     if (major && (!expected || expected === major)) return { command, major, version }
-  } catch {
+  } catch (error) {
     // An unavailable executable is omitted from the picker
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+      console.warn('[OpenCode] Could not check the executable version', { command, error })
+    }
   }
 }

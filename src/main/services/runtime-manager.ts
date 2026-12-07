@@ -155,7 +155,7 @@ class RuntimeManager {
     try {
       return preferredOpenCodeMajor(stored && JSON.parse(stored)?.defaultRuntimeMajor)
     } catch (error) {
-      console.warn('[RuntimeManager] Could not read the default OpenCode version', error)
+      console.warn('[RuntimeManager] Could not read the default OpenCode version', { error })
       return 1
     }
   }
