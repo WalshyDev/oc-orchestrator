@@ -1,5 +1,5 @@
 import type {
-  OpencodeClient, Part, PermissionRequest, QuestionRequest, SessionStatus, ToolPart
+  Config, OpencodeClient, Part, PermissionRequest, QuestionRequest, SessionStatus, ToolPart
 } from '@opencode-ai/sdk/v2/client'
 
 export interface RuntimeRequestOptions {
@@ -10,8 +10,8 @@ export interface RuntimeRequestOptions {
 type Input<F extends (...args: never[]) => unknown> = Parameters<F>[0]
 
 type Op<F extends (...args: never[]) => unknown, Data = unknown> = undefined extends Input<F>
-  ? (input?: Input<F>, options?: RuntimeRequestOptions) => Promise<{ data?: Data; error?: unknown }>
-  : (input: Input<F>, options?: RuntimeRequestOptions) => Promise<{ data?: Data; error?: unknown }>
+  ? (input?: Input<F>, options?: RuntimeRequestOptions) => Promise<{ data?: Data; error?: unknown; response?: Response }>
+  : (input: Input<F>, options?: RuntimeRequestOptions) => Promise<{ data?: Data; error?: unknown; response?: Response }>
 
 export interface RuntimeModel {
   providerID: string
@@ -93,7 +93,7 @@ export interface RuntimeClient {
     reject: Op<OpencodeClient['question']['reject']>
   }
   config: {
-    get: Op<OpencodeClient['config']['get']>
+    get: Op<OpencodeClient['config']['get'], Config>
     providers: Op<OpencodeClient['config']['providers']>
     update: Op<OpencodeClient['config']['update']>
   }

@@ -26,7 +26,7 @@ export interface MessageAttachment {
 }
 
 export interface OrchestratorApi {
-  launchAgent: (options: { directory: string; prompt?: string; title?: string; model?: string; modelVariant?: string; runtimeMajor?: OpenCodeMajor; attachments?: MessageAttachment[]; launchId?: string }) => Promise<IpcResult>
+  launchAgent: (options: { directory: string; prompt?: string; title?: string; model?: string; modelVariant?: string; runtimeMajor?: OpenCodeMajor; attachments?: MessageAttachment[]; launchId?: string }) => Promise<IpcResult & { retryable?: boolean; initialPromptError?: string }>
   sendMessage: (agentId: string, text: string, agent?: string, attachments?: MessageAttachment[]) => Promise<IpcResult>
   respondToPermission: (agentId: string, permissionId: string, response: 'once' | 'always' | 'reject') => Promise<IpcResult>
   abortAgent: (agentId: string) => Promise<IpcResult>
@@ -62,7 +62,7 @@ export interface OrchestratorApi {
     model?: string
     modelVariant?: string
     launchId?: string
-  }) => Promise<IpcResult<AgentLaunchedPayload>>
+  }) => Promise<IpcResult<AgentLaunchedPayload> & { retryable?: boolean }>
   resumeAgent: (options: { directory: string; sessionId: string; title?: string; runtimeMajor?: OpenCodeMajor }) => Promise<IpcResult>
   listAgents: () => Promise<IpcResult<ListAgentsPayload>>
   isAgentsRestored: () => Promise<IpcResult<boolean>>

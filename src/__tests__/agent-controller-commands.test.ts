@@ -217,6 +217,8 @@ describe('AgentController.executeCommand', () => {
     mocks.sessionSummarize.mockResolvedValue({ data: true })
     mocks.configUpdate.mockReset()
     mocks.configUpdate.mockResolvedValue({ data: undefined })
+    mocks.configGet.mockReset()
+    mocks.configGet.mockResolvedValue({ data: {} })
     mocks.sendToRenderer.mockReset()
     mocks.setPreference.mockClear()
   })
@@ -273,6 +275,34 @@ describe('AgentController.executeCommand', () => {
     }))
   })
 
+  it.each([
+    ['model defaults', { model: 'anthropic/claude-sonnet-5-5' }, undefined],
+    ['an agent default', { agent: 'reviewer' }, undefined],
+    ['explicit effort', { variant: 'medium' }, 'medium'],
+    ['model defaults with invalid effort', { model: 'anthropic/claude-sonnet-5-5', variant: 42 }, undefined],
+  ])('uses %s from the command instead of the pinned effort', async (_name, config, variant) => {
+    mocks.configGet.mockResolvedValueOnce({ data: { command: { review: { template: 'Review', ...config } } } })
+
+    await agentController.executeCommand('agent-6', 'review', '')
+
+    expect(mocks.sessionCommand).toHaveBeenCalledWith({
+      sessionID: 'command-model-session',
+      directory: '/tmp/project',
+      command: 'review',
+      arguments: '',
+      model: 'openai/gpt-5.6-sol',
+      ...(variant && { variant }),
+    })
+  })
+
+  it('does not execute a command when its config cannot be read', async () => {
+    mocks.configGet.mockRejectedValueOnce(new Error('Config unavailable'))
+
+    await expect(agentController.executeCommand('agent-6', 'review', '')).rejects.toThrow('Config unavailable')
+
+    expect(mocks.sessionCommand).not.toHaveBeenCalled()
+  })
+
   it('broadcasts external PR-link updates to the renderer', () => {
     agentController.setAgentPrUrl('agent-1', 'https://github.com/example/repo/pull/1')
 
@@ -315,7 +345,7 @@ describe('AgentController.executeCommand', () => {
       sessionID: 'default-model-session',
       model: { providerID: 'opencode', modelID: 'luna' },
       variant: 'max',
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal), throwOnError: true }))
   })
 
   it('launches a selected model without updating the shared directory config', async () => {
@@ -332,6 +362,38 @@ describe('AgentController.executeCommand', () => {
       variantOverride: 'high',
     }))
     expect(mocks.configUpdate).not.toHaveBeenCalled()
+  })
+
+  it('returns the created session when initial prompt delivery cannot be confirmed', async () => {
+    mocks.sessionPromptAsync.mockRejectedValueOnce(new Error('Connection closed'))
+    const handle = await agentController.launchAgent({ directory: '/tmp/project', prompt: 'Keep this draft' })
+
+    expect(mocks.sessionCreate).toHaveBeenCalledTimes(1)
+    expect(mocks.sessionPromptAsync).toHaveBeenCalledTimes(1)
+    expect(handle.initialPromptError).toContain('Connection closed')
+    expect(agentController.getAgent(handle.id)?.sessionId).toBe(handle.sessionId)
+    expect(mocks.sendToRenderer).toHaveBeenCalledWith('agent:launched', expect.objectContaining({
+      id: handle.id, sessionId: handle.sessionId, prompt: 'Keep this draft'
+    }))
+  })
+
+  it('bounds prompt submission without resending after the deadline', async () => {
+    vi.useFakeTimers()
+    mocks.sessionPromptAsync.mockImplementationOnce((_params, { signal }: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason))
+    }))
+    const send = agentController.sendMessage('agent-1', 'Keep this draft').catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(await send).toMatchObject({ message: 'OpenCode prompt submission timed out after 30s' })
+    expect(mocks.sessionPromptAsync).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not submit a prompt when session creation cannot be confirmed', async () => {
+    mocks.sessionCreate.mockRejectedValueOnce(new Error('Connection closed'))
+    await expect(agentController.launchAgent({ directory: '/tmp/project', prompt: 'Keep this draft' }))
+      .rejects.toThrow('OpenCode may have created the session')
+    expect(mocks.sessionCreate).toHaveBeenCalledTimes(1)
+    expect(mocks.sessionPromptAsync).not.toHaveBeenCalled()
   })
 
   it('includes selected model and effort in an imported session launch event', async () => {
@@ -428,7 +490,7 @@ describe('AgentController.executeCommand', () => {
       sessionID: 'attached-client-session',
       model: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
       variant: 'high',
-    }))
+    }), expect.anything())
     expect(agentController.getAgent('agent-4')).toMatchObject({
       modelOverride: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
       variantOverride: 'high',
@@ -466,7 +528,7 @@ describe('AgentController.executeCommand', () => {
       sessionID: 'max-effort-session',
       model: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
       variant: 'max',
-    }))
+    }), expect.anything())
     expect(agentController.getAgent('agent-5')).toMatchObject({
       modelOverride: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
       variantOverride: 'max',
@@ -474,11 +536,17 @@ describe('AgentController.executeCommand', () => {
   })
 
   it('keeps the pinned model and effort after a command or compaction uses another model', async () => {
+    mocks.configGet.mockResolvedValueOnce({ data: { command: { review: {
+      template: 'Review',
+      model: 'opencode/luna',
+      variant: 'medium',
+    } } } })
     const commandMessage = {
       id: 'command-model-message',
       sessionID: 'command-model-session',
       role: 'user',
       model: { providerID: 'opencode', modelID: 'luna' },
+      variant: 'medium',
       time: { created: 200 },
     }
     mocks.sessionCommand.mockImplementationOnce(async () => {
@@ -502,6 +570,11 @@ describe('AgentController.executeCommand', () => {
     })
 
     await agentController.executeCommand('agent-6', 'review', '')
+    expect(mocks.configGet).toHaveBeenCalledWith({ directory: '/tmp/project' }, {
+      throwOnError: true,
+      signal: expect.any(AbortSignal),
+    })
+    expect(mocks.sessionCommand).toHaveBeenCalledWith(expect.objectContaining({ variant: 'medium' }))
     // OpenCode emits message.updated again when it adds the turn summary.
     mocks.bridgeEvent?.({ type: 'message.updated', properties: { info: commandMessage } })
     await agentController.compactSession('agent-6')
@@ -511,7 +584,7 @@ describe('AgentController.executeCommand', () => {
       sessionID: 'command-model-session',
       model: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
       variant: 'max',
-    }))
+    }), expect.anything())
     expect(agentController.getAgent('agent-6')).toMatchObject({
       modelOverride: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
       variantOverride: 'max',
@@ -554,7 +627,7 @@ describe('AgentController.executeCommand', () => {
     expect(mocks.sessionPromptAsync).toHaveBeenCalledWith(expect.objectContaining({
       sessionID: sessionId,
       model: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
-    }))
+    }), expect.anything())
     expect(mocks.sendToRenderer).not.toHaveBeenCalledWith('agent:model-changed', expect.anything())
 
     mocks.sessionStatus.mockResolvedValueOnce({ data: { [sessionId]: { type: 'busy' } } })
@@ -672,7 +745,7 @@ describe('AgentController.executeCommand', () => {
     expect(mocks.sessionPromptAsync).toHaveBeenCalledWith(expect.objectContaining({
       sessionID: 'historical-session',
       model: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
-    }))
+    }), expect.anything())
     expect(mocks.sendToRenderer).toHaveBeenCalledWith('agent:launched', expect.objectContaining({
       sessionId: 'historical-session',
       modelOverride: { providerID: 'openai', modelID: 'gpt-5.6-sol' },
@@ -820,7 +893,7 @@ describe('AgentController.executeCommand', () => {
     expect(mocks.sessionPromptAsync).toHaveBeenCalledOnce()
     expect(mocks.sessionPromptAsync).toHaveBeenCalledWith(expect.objectContaining({
       parts: [{ type: 'text', text: 'Real user prompt' }],
-    }))
+    }), expect.anything())
   })
 
   it('cancels recovery while checking session status', async () => {
