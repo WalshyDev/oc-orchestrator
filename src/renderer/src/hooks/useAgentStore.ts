@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import type { OpenCodeMajor } from '../../../shared/opencode'
 import type { AgentRetry, AgentStatus } from '../types'
 import type {
   OpenCodeEventPayload,
@@ -153,6 +154,7 @@ interface PendingPermissionSnapshot {
 export interface LiveAgent {
   id: string
   runtimeId: string
+  runtimeMajor?: OpenCodeMajor
   sessionId: string
   directory: string
   name: string
@@ -1508,11 +1510,17 @@ function processEvent(payload: OpenCodeEventPayload): void {
 
   // Log every event to the event log
   const resolvedSessionId = resolveSessionIdForEvent(props, runtimeId)
+  const ownerSessionId = (props.info as { parentID?: string } | undefined)?.parentID ?? resolvedSessionId
+  const owner = ownerSessionId ? findAgentBySession(ownerSessionId) ?? findAgentByChildSession(ownerSessionId) : undefined
+  if (owner?.runtimeId && owner.runtimeId !== runtimeId) return
   if (resolvedSessionId && type !== 'server.heartbeat') {
     logEvent(resolvedSessionId, type, props)
   }
 
   switch (type) {
+    case 'model.updated':
+      invalidateProviderCache()
+      break
     case 'todo.updated': {
       const sessionId = props.sessionID
       if (typeof sessionId !== 'string' || !Array.isArray(props.todos)) break
@@ -2693,11 +2701,22 @@ function handleAgentLaunched(payload: AgentLaunchedPayload): void {
 
   const existingMsgs = state.messages.get(payload.sessionId)
   console.debug(`[handleAgentLaunched] id=${payload.id} session=${payload.sessionId.slice(-8)} existingMsgs=${existingMsgs?.length ?? 'none'} agentExists=${state.agents.has(payload.id)}`)
-  upsertAgent(payload)
+  const existing = state.agents.get(payload.id)
+  const changedMajor = existing && payload.runtimeMajor !== undefined && (existing.runtimeMajor ?? 1) !== payload.runtimeMajor
+  if (changedMajor) {
+    clearChildSessionsForAgent(payload.id)
+    state.messages.delete(payload.sessionId)
+    state.todos.delete(payload.sessionId)
+    state.eventLog.delete(payload.sessionId)
+    eventLogVersion++
+    state.fileChanges.delete(payload.sessionId)
+    providerDataByAgent.delete(payload.id)
+  }
+  upsertAgent(payload, changedMajor ? 'idle' : undefined)
   // Emit messages alongside agents so any SSE events that arrived before the
   // agent was registered (race between IPC broadcast and SSE delivery) are
   // picked up by the selectedMessages memo in the same render pass.
-  emit({ agents: true, messages: true })
+  emit({ agents: true, messages: true, todos: !!changedMajor })
 
   // A launch means a runtime is now attached. If the initial provider fetch
   // raced with restoration and came back empty (no runtimes yet), retry now
@@ -2708,7 +2727,7 @@ function handleAgentLaunched(payload: AgentLaunchedPayload): void {
     // Fetch historical messages so resumed sessions aren't blank.
     // Fire-and-forget — the initial upsert already emitted.
     void window.api.getMessages(payload.id).then((result) => {
-      if (!result.ok || !result.data) return
+      if (!result.ok || !result.data || state.agents.get(payload.id)?.runtimeId !== payload.runtimeId) return
       const entries = result.data as HistoricalSessionMessage[]
       console.debug(`[handleAgentLaunched:hydrate] id=${payload.id} session=${payload.sessionId.slice(-8)} historicalMsgs=${entries?.length ?? 0} currentStoreMsgs=${state.messages.get(payload.sessionId)?.length ?? 0}`)
       if (!Array.isArray(entries) || entries.length === 0) return
@@ -2723,7 +2742,7 @@ function handleAgentLaunched(payload: AgentLaunchedPayload): void {
     void window.api.getProviders(payload.id).then((result) => {
       if (!result.ok || !result.data) return
       const agent = state.agents.get(payload.id)
-      if (!agent) return
+      if (!agent || agent.runtimeId !== payload.runtimeId) return
       providerDataByAgent.set(payload.id, result.data as ProviderData)
       refreshEffectiveVariant(agent)
       emit({ agents: true })
@@ -2735,7 +2754,7 @@ function handleAgentLaunched(payload: AgentLaunchedPayload): void {
       const config = result.data as { model?: string }
       if (!config.model) return
       const agent = state.agents.get(payload.id)
-      if (!agent) return
+      if (!agent || agent.runtimeId !== payload.runtimeId) return
       if (agent.configuredModelPath) return
       applyConfiguredModel(agent, config.model)
       refreshEffectiveVariant(agent)
@@ -2883,6 +2902,7 @@ function upsertAgent(payload: AgentLaunchedPayload, initialStatus?: AgentStatus)
   const agent: LiveAgent = {
     id: payload.id,
     runtimeId: payload.runtimeId,
+    runtimeMajor: payload.runtimeMajor ?? existingAgent?.runtimeMajor,
     sessionId: payload.sessionId,
     directory: payload.directory,
     name: payload.displayName || existingAgent?.name || (isAutoTitle ? agentName : payload.title.slice(0, 30)),
@@ -4244,6 +4264,7 @@ export function useAgentStore() {
         handleAgentLaunched({
           id: data.id,
           runtimeId: data.runtimeId,
+          runtimeMajor: data.runtimeMajor,
           sessionId: data.sessionId,
           directory: data.directory ?? directory,
           projectName: data.projectName ?? (directory.split('/').pop() ?? directory),

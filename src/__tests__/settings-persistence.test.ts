@@ -49,6 +49,7 @@ describe('app settings persistence', () => {
 
   it('migrates existing commands and restores edits after a restart on another origin', async () => {
     const original = {
+      defaultRuntimeMajor: '2',
       model: 'openai/custom-model',
       editor: 'goland',
       verboseMode: true,
@@ -58,12 +59,14 @@ describe('app settings persistence', () => {
     storage.set('oc-orchestrator:settings', JSON.stringify(original))
     const first = await startApp()
     expect(first.loadSettings().quickActions[0]?.prompt).toBe('/review')
+    expect(first.loadSettings().defaultRuntimeMajor).toBe(1)
     database.close()
     storage = new Map()
     const migrated = await startApp()
     expect(migrated.loadSettings().quickActions[0]?.prompt).toBe('/review')
     const edited = {
       ...migrated.loadSettings(),
+      defaultRuntimeMajor: 2 as const,
       quickActions: [null, { id: 'ship', label: 'Finish', icon: 'rocket' as const, prompt: '/finishup' }, ...new Array(5).fill(null)]
     }
     migrated.saveSettings(edited)
@@ -99,6 +102,7 @@ describe('app settings persistence', () => {
 
   it('does not seed defaults before an origin containing existing commands can migrate', async () => {
     const emptyOrigin = await startApp()
+    expect(emptyOrigin.loadSettings().defaultRuntimeMajor).toBe(1)
     expect(database.getPreference(emptyOrigin.SETTINGS_STORAGE_KEY)).toBeUndefined()
     expect(storage.get(emptyOrigin.SETTINGS_STORAGE_KEY)).toBeUndefined()
     database.close()

@@ -74,6 +74,7 @@ export interface AgentRetry {
 }
 
 export interface AgentRuntime {
+  runtimeMajor?: import('../../../shared/opencode').OpenCodeMajor
   id: string
   sessionId?: string
   name: string

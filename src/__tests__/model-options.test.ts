@@ -258,14 +258,16 @@ describe('ensureProvidersLoaded', () => {
 
     await ensureProvidersLoaded()
     const project = await ensureProvidersLoaded('/tmp/selected-project')
-    expect(listAllProviders).toHaveBeenLastCalledWith('/tmp/selected-project')
-    expect(getSystemConfig).toHaveBeenLastCalledWith('/tmp/selected-project')
+    expect(listAllProviders).toHaveBeenLastCalledWith('/tmp/selected-project', undefined)
+    expect(getSystemConfig).toHaveBeenLastCalledWith('/tmp/selected-project', undefined)
     expect(getVariantOptionsForModel('auto', project.providerData, project.configModel)).toEqual([
       { value: 'auto', label: 'Provider Default' },
       { value: 'fast', label: 'Fast' },
     ])
 
-    await ensureProvidersLoaded('/tmp/selected-project')
+    await ensureProvidersLoaded('/tmp/selected-project', 2)
+    expect(listAllProviders).toHaveBeenLastCalledWith('/tmp/selected-project', 2)
+    expect(getSystemConfig).toHaveBeenLastCalledWith('/tmp/selected-project', 2)
     expect(listAllProviders).toHaveBeenCalledTimes(3)
     expect((await ensureProvidersLoaded()).providerData).toBe(globalProviders)
     expect(listAllProviders).toHaveBeenCalledTimes(3)

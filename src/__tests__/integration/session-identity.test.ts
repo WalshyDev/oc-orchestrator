@@ -50,18 +50,19 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('session identity through Ope
       let body = ''
       for await (const chunk of request) body += chunk
       const input = JSON.parse(body)
-      const hasBash = input.tools?.some((tool: { function?: { name?: string } }) => tool.function?.name === 'bash')
-      if (hasBash) {
+      const shellTool = input.tools?.find((tool: { function?: { name?: string } }) =>
+        tool.function?.name === 'bash' || tool.function?.name === 'shell')?.function.name
+      if (shellTool) {
         const system = input.messages.filter((message: { role: string }) => message.role === 'system')
           .map((message: { content: string }) => message.content).join('\n')
         const identity = /Your current OpenCode session ID is "([^"]+)"/.exec(system)?.[1]
         observedIdentities.push(identity ?? 'missing')
       }
       const last = input.messages.at(-1)
-      const callBash = hasBash && last.role !== 'tool'
-      const delta = callBash ? {
+      const callShell = shellTool && last.role !== 'tool'
+      const delta = callShell ? {
         tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: {
-          name: 'bash',
+          name: shellTool,
           arguments: JSON.stringify({
             command: 'node -p "JSON.stringify([process.env.OPENCODE_SESSION_ID,process.env.OCO_SESSION_ID])"',
             description: 'Read the current session identity'
@@ -71,7 +72,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('session identity through Ope
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       response.end([
         `data: ${JSON.stringify({ id: 'identity', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`,
-        `data: ${JSON.stringify({ id: 'identity', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: callBash ? 'tool_calls' : 'stop' }] })}\n\n`,
+        `data: ${JSON.stringify({ id: 'identity', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: callShell ? 'tool_calls' : 'stop' }] })}\n\n`,
         'data: [DONE]\n\n'
       ].join(''))
     })
@@ -144,11 +145,9 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('session identity through Ope
     await prompt(fork.id)
     const child = (await client.session.create({ parentID: first.id, directory, title: 'Child' })).data!
     await prompt(child.id)
-    const imported = (await client.session.create({ directory, title: 'Imported' })).data!
-    await client.session.prompt({ sessionID: imported.id, directory, noReply: true, parts: [{
-      type: 'text', synthetic: true, text: `Imported transcript says the old session was ${first.id}`
-    }] })
-    await prompt(imported.id)
+    const imported = await agentController.importSession({ sourceSessionId: first.id, sourceDirectory: directory,
+      targetDirectory: directory, title: 'Imported', runtimeMajor: runtime.major })
+    await prompt(imported.sessionId)
 
     const compaction = await client.session.summarize({ sessionID: second.id, directory, providerID: 'identity', modelID: 'test' })
     expect(compaction.error).toBeUndefined()

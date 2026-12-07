@@ -1059,7 +1059,9 @@ export const DetailDrawer = memo(function DetailDrawer({
               </div>
             )}
 
-            {activeTab === 'todos' && <TodoList todos={todos} />}
+            {activeTab === 'todos' && (agent.runtimeMajor === 2 ? (
+              <p className="p-4 text-sm text-kumo-subtle">OpenCode 2 doesn&apos;t expose a session TODO list.</p>
+            ) : <TodoList todos={todos} />)}
 
             {activeTab === 'files' && (
               <FilesChanged
@@ -1829,7 +1831,7 @@ function AgentConfigPanel({
   onAutoRecoverSettingChange: (value: AgentAutoRecoverSetting) => void
   onChangeModel?: (modelPath: string, variant?: string) => Promise<boolean>
 }) {
-  const { options, loading, providerData, configModel } = useModelOptions(agent.id)
+  const { options, loading, providerData, configModel } = useModelOptions(agent.id, undefined, agent.runtimeMajor)
   const [selectedModel, setSelectedModel] = useState(agent.configuredModelPath ?? agent.model)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)

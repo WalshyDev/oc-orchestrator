@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { formatModelName } from './useAgentStore'
+import type { OpenCodeMajor } from '../../../shared/opencode'
 
 export interface ModelOption {
   value: string
@@ -301,11 +302,11 @@ async function fetchConfigModel(): Promise<string | undefined> {
   }
 }
 
-export async function ensureProvidersLoaded(directory?: string): Promise<ProviderFetchResult> {
-  if (directory) {
+export async function ensureProvidersLoaded(directory?: string, runtimeMajor?: OpenCodeMajor): Promise<ProviderFetchResult> {
+  if (directory || runtimeMajor) {
     const [providersResult, configResult] = await Promise.all([
-      window.api.listAllProviders(directory),
-      window.api.getSystemConfig(directory),
+      window.api.listAllProviders(directory, runtimeMajor),
+      window.api.getSystemConfig(directory, runtimeMajor),
     ])
     return {
       providerData: providersResult.ok && providersResult.data
@@ -325,7 +326,7 @@ export async function ensureProvidersLoaded(directory?: string): Promise<Provide
   return { providerData, configModel }
 }
 
-export function useModelOptions(agentId?: string, directory?: string): { options: ModelOption[]; loading: boolean; providerData: ProviderData | null; configModel: string | undefined } {
+export function useModelOptions(agentId?: string, directory?: string, runtimeMajor?: OpenCodeMajor): { options: ModelOption[]; loading: boolean; providerData: ProviderData | null; configModel: string | undefined } {
   const [options, setOptions] = useState<ModelOption[]>(STATIC_MODEL_OPTIONS)
   const [providerData, setProviderData] = useState<ProviderData | null>(null)
   const [configModel, setConfigModel] = useState<string | undefined>(undefined)
@@ -349,7 +350,7 @@ export function useModelOptions(agentId?: string, directory?: string): { options
               ? (configResult.data as { model?: string }).model
               : undefined
           }))
-        : ensureProvidersLoaded(directory)
+        : ensureProvidersLoaded(directory, runtimeMajor)
 
       void fetchResult.then(({ providerData, configModel }) => {
         if (cancelled || seq !== requestSeq) return
@@ -383,7 +384,7 @@ export function useModelOptions(agentId?: string, directory?: string): { options
       cancelled = true
       unsubscribe()
     }
-  }, [agentId, directory])
+  }, [agentId, directory, runtimeMajor])
 
   return { options, loading, providerData, configModel }
 }

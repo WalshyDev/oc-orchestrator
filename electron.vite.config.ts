@@ -5,7 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@opencode-ai/sdk'] })]
+    plugins: [externalizeDepsPlugin({ exclude: ['@opencode-ai/sdk', '@opencode/client'] })]
   },
   preload: {
     plugins: [externalizeDepsPlugin()]

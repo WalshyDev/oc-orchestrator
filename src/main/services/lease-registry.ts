@@ -55,7 +55,7 @@ class LeaseRegistry {
    * Returns true if the directory has at least one non-expired lease.
    * Prunes expired leases as a side effect.
    */
-  hasActiveLeaseForDirectory(directory: string): boolean {
+  hasActiveLeaseForDirectory(directory: string, sessionId?: string): boolean {
     const now = Date.now()
     let found = false
     for (const [id, lease] of this.leases) {
@@ -63,7 +63,7 @@ class LeaseRegistry {
         this.leases.delete(id)
         continue
       }
-      if (lease.directory === directory) found = true
+      if (lease.directory === directory && (sessionId === undefined || lease.sessionId === sessionId)) found = true
     }
     return found
   }
