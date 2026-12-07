@@ -3,6 +3,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { openCodeEventFields, openCodeEventId } from '../../shared/opencode'
 import { SETTINGS_STORAGE_KEY } from '../../shared/settings'
 import type { RuntimeClient } from '../../main/services/runtime-client'
 
@@ -272,7 +273,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
     )).toBe(true)
     await until(() => events.some((event) => event.type === 'message.part.delta'))
     await until(() => events.some(({ type, properties }) =>
-      type === 'session.idle' && (properties as { sessionID: string }).sessionID === stream.sessionId
+      type === 'session.idle' && openCodeEventId(openCodeEventFields(properties)?.sessionID) === stream.sessionId
     ), 5_000)
 
     const permission = await agentController.launchAgent({ directory, model: 'compat/compat', prompt: 'compat-permission' })

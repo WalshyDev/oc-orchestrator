@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
-import type { OpenCodeMajor } from '../../../shared/opencode'
+import { openCodeEventFields, openCodeEventId, type OpenCodeMajor } from '../../../shared/opencode'
 import type { AgentRetry, AgentStatus } from '../types'
 import type {
   OpenCodeEventPayload,
@@ -889,17 +889,17 @@ function resolveSessionIdForEvent(
   runtimeId: string
 ): string | undefined {
   // Try to extract sessionId directly from properties
-  const sessionId = props.sessionID as string | undefined
+  const sessionId = openCodeEventId(props.sessionID)
   if (sessionId) return sessionId
 
   // Try nested info object (message events)
-  const info = props.info as Record<string, unknown> | undefined
-  if (info?.sessionID) return info.sessionID as string
-  if (info?.id) return info.id as string
+  const info = openCodeEventFields(props.info)
+  const infoId = openCodeEventId(info?.sessionID) ?? openCodeEventId(info?.id)
+  if (infoId) return infoId
 
   // Try nested part object (message part events)
-  const part = props.part as Record<string, unknown> | undefined
-  if (part?.sessionID) return part.sessionID as string
+  const partId = openCodeEventId(openCodeEventFields(props.part)?.sessionID)
+  if (partId) return partId
 
   // Fall back to finding agent by runtime
   const agent = findAgentByRuntime(runtimeId)
@@ -1534,11 +1534,13 @@ function notifyIfNeeded(agent: LiveAgent, newStatus: string): void {
 function processEvent(payload: OpenCodeEventPayload): void {
   const { runtimeId, event } = payload
   const { type, properties } = event
-  const props = properties as Record<string, unknown>
+  const props = openCodeEventFields(properties)
+  if (!props) return
 
   // Log every event to the event log
   const resolvedSessionId = resolveSessionIdForEvent(props, runtimeId)
-  const ownerSessionId = (props.info as { parentID?: string } | undefined)?.parentID ?? resolvedSessionId
+  const parentSessionId = type.startsWith('session.') ? openCodeEventId(openCodeEventFields(props.info)?.parentID) : undefined
+  const ownerSessionId = parentSessionId ?? resolvedSessionId
   const owner = ownerSessionId ? findAgentBySession(ownerSessionId) ?? findAgentByChildSession(ownerSessionId) : undefined
   if (owner?.runtimeId && owner.runtimeId !== runtimeId) return
   if (resolvedSessionId && type !== 'server.heartbeat') {
@@ -2419,16 +2421,13 @@ function processEvent(payload: OpenCodeEventPayload): void {
     }
 
     case 'session.compacted': {
-      // The server compacted the session's context window — old messages and
-      // parts were pruned server-side. Clear local messages so the UI doesn't
-      // show ghost messages that the agent can no longer reference, then
-      // re-fetch the post-compaction transcript.
       const sessionId = props.sessionID as string
       const agent = findAgentBySession(sessionId)
       console.log('[session.compacted] received', { sessionId, agentId: agent?.id })
       if (agent) {
         historyReads.delete(sessionId)
-        state.messages.delete(sessionId)
+        // OpenCode 2 compacts the model context and keeps the saved transcript
+        if (agent.runtimeMajor !== 2) state.messages.delete(sessionId)
         agent.lastActivityAt = Date.now()
         // Compaction resolves ContextOverflowError — the context window now
         // has room for the replayed transcript, so clear the banner.
@@ -3736,6 +3735,22 @@ function waitForAgentSettled(agentId: string, timeoutMs: number): Promise<void> 
   })
 }
 
+function restoreTaskSummaryFromHistory(agent: LiveAgent, history: HistoricalSessionMessage[]): boolean {
+  if (taskSummaryLocked.has(agent.id) ||
+    (agent.taskSummary !== 'Waiting for prompt...' && agent.taskSummary !== 'Fresh session - waiting for prompt...')) return false
+
+  for (let index = history.length - 1; index >= 0; index--) {
+    const entry = history[index]
+    if (entry?.info?.role !== 'user' || entry.info.sessionID !== agent.sessionId || !Array.isArray(entry.parts)) continue
+    const text = entry.parts.find((part) => part?.type === 'text' && !part.synthetic && !part.ignored && part.text?.trim())?.text?.trim()
+    if (!text) continue
+    agent.taskSummary = text.slice(0, 120)
+    persistAgentMeta(agent.id, { taskSummary: agent.taskSummary })
+    return true
+  }
+  return false
+}
+
 function hydrateSessionMessages(agentId: string, options: HistoryReadOptions = {}): Promise<boolean | undefined> {
   const agent = getMutableAgent(agentId)
   if (!agent || !window.api) return Promise.resolve(undefined)
@@ -3752,12 +3767,14 @@ function hydrateSessionMessages(agentId: string, options: HistoryReadOptions = {
     ...options,
     promise: Promise.resolve().then(async () => {
       const result = await window.api.getMessages(agentId).catch(() => undefined)
-      if (historyReads.get(sessionId) !== read || state.agents.get(agentId)?.sessionId !== sessionId) return
-      if ((state.agents.get(agentId)?.runtimeMajor ?? 1) !== (runtimeMajor ?? 1)) return
+      const current = state.agents.get(agentId)
+      if (historyReads.get(sessionId) !== read || current?.sessionId !== sessionId) return
+      if ((current.runtimeMajor ?? 1) !== (runtimeMajor ?? 1)) return
       if (!result?.ok || !Array.isArray(result.data)) return false
       if (result.data.length > 0) {
+        const summaryRestored = restoreTaskSummaryFromHistory(current, result.data)
         hydrateHistoricalMessages(result.data, read)
-        emit({ agents: !read.transcriptOnly, messages: true })
+        emit({ agents: !read.transcriptOnly || summaryRestored, messages: true })
       }
       return true
     }).finally(() => {
@@ -3768,11 +3785,6 @@ function hydrateSessionMessages(agentId: string, options: HistoryReadOptions = {
   return read.promise
 }
 
-/**
- * Re-fetch the session transcript from the server after compaction, since
- * compaction prunes messages server-side and our local cache needs to be
- * replaced with the post-compaction state.
- */
 async function refetchSessionMessages(agentId: string): Promise<void> {
   if (await hydrateSessionMessages(agentId) === undefined) return
   await refetchChildSessions(agentId)

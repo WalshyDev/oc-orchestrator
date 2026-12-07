@@ -87,7 +87,7 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
     const data: RuntimeMessage[] = []
     const size = limit ?? PAGE_SIZE
     do {
-      const page = await raw.message.list({ sessionID, limit: size, cursor, order: 'desc' }, options)
+      const page = await raw.message.list({ sessionID, limit: size, cursor, order: cursor ? undefined : 'desc' }, options)
       for (const item of page.data) {
         const message = v2Message(sessionID, item)
         if (message) data.push(message)

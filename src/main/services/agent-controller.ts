@@ -1,7 +1,7 @@
 import { BrowserWindow } from 'electron'
 import { realpathSync } from 'node:fs'
 import type { TextPartInput, FilePartInput } from '@opencode-ai/sdk/v2/client'
-import type { OpenCodeMajor } from '../../shared/opencode'
+import { openCodeEventFields, openCodeEventId, type OpenCodeMajor } from '../../shared/opencode'
 import type { RuntimeClient, RuntimeSession } from './runtime-client'
 import { buildSessionOwnerIndex, collectChildSessionTranscripts, dropSettledToolRequests, groupRequestsByOwner } from './child-session-hydration'
 import { runtimeManager, type RuntimeInfo } from './runtime-manager'
@@ -2033,21 +2033,22 @@ class AgentController {
   }
 
   private recordSessionActivity(event: { type: string; properties: unknown }, runtimeId: string): void {
-    const properties = event.properties as Record<string, unknown>
-    const info = properties.info as Record<string, unknown> | undefined
-    const nested = (properties.part as Record<string, unknown> | undefined) ?? info
-    const sessionId = (properties.sessionID ?? nested?.sessionID) as string | undefined
-    const ownerID = (info?.parentID ?? sessionId ?? info?.id) as string | undefined
+    const properties = openCodeEventFields(event.properties)
+    if (!properties) return
+    const info = openCodeEventFields(properties.info)
+    const nested = openCodeEventFields(properties.part) ?? info
+    const sessionId = openCodeEventId(properties.sessionID) ?? openCodeEventId(nested?.sessionID)
+    const parentSessionId = event.type.startsWith('session.') ? openCodeEventId(info?.parentID) : undefined
+    const infoId = openCodeEventId(info?.id)
+    const ownerID = parentSessionId ?? sessionId ?? infoId
     const owner = this.getAllAgents().find((agent) => agent.sessionId === ownerID)
     if (owner?.runtimeId && owner.runtimeId !== runtimeId) return
     if (event.type === 'session.created') {
-      const childSessionId = info?.id as string | undefined
-      const parentSessionId = info?.parentID as string | undefined
-      if (childSessionId && parentSessionId) this.sessionParents.set(childSessionId, parentSessionId)
+      if (infoId && parentSessionId) this.sessionParents.set(infoId, parentSessionId)
       return
     }
     if (event.type === 'session.idle' || event.type === 'session.status') {
-      const status = properties.status as Record<string, unknown> | undefined
+      const status = openCodeEventFields(properties.status)
       if (sessionId && (event.type === 'session.idle' || status?.type === 'idle')) {
         this.transientTurnsAwaitingIdle.delete(sessionId)
       }
@@ -2061,9 +2062,9 @@ class AgentController {
       this.syncModelFromUserMessage(sessionId, nested)
     }
     if (event.type === 'message.part.updated') {
-      const state = nested?.state as Record<string, unknown> | undefined
-      const metadata = state?.metadata as Record<string, unknown> | undefined
-      const childSessionId = metadata?.sessionId as string | undefined
+      const state = openCodeEventFields(nested?.state)
+      const metadata = openCodeEventFields(state?.metadata)
+      const childSessionId = openCodeEventId(metadata?.sessionId)
       if (childSessionId) this.sessionParents.set(childSessionId, sessionId)
     }
 
@@ -2195,7 +2196,7 @@ class AgentController {
       const result = await runtime.client.session.messages({
         sessionID: handle.sessionId,
         directory: handle.directory
-      })
+      }, { signal: AbortSignal.timeout(10_000) })
       let latest: Record<string, unknown> | undefined
       for (const entry of result.data ?? []) {
         const info = { ...entry.info }

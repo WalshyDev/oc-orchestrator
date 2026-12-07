@@ -1,14 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { OpenCodeEvent, SessionMessageInfo } from '@opencode/client'
 import { createReleasedOpenCode } from '../main/services/opencode-v2'
 import { v2Events } from '../main/services/opencode-v2-events'
-
-const api = vi.hoisted(() => ({
-  session: { prompt: vi.fn(), message: { get: vi.fn() } },
-  experimental: { session: { wait: vi.fn() } },
-  message: { list: vi.fn() }
-}))
-vi.mock('@opencode/client', () => ({ OpenCode: { make: () => api } }))
 
 const previous: SessionMessageInfo = {
   id: 'previous', type: 'assistant', time: { created: 1 }, agent: 'build',
@@ -17,30 +10,46 @@ const previous: SessionMessageInfo = {
 const prompt: SessionMessageInfo = { id: 'prompt', type: 'user', text: 'new question', time: { created: 2 } }
 const reply: SessionMessageInfo = { ...previous, id: 'reply', time: { created: 3 } }
 
-beforeEach(() => {
-  vi.resetAllMocks()
-  api.session.prompt.mockResolvedValue({ id: 'prompt' })
-})
-
 describe('OpenCode 2 synchronous prompt results', () => {
   it('returns only an assistant message after the submitted prompt', async () => {
-    const { client } = createReleasedOpenCode('http://localhost', process.cwd(), 'test')
+    const { client, raw } = createReleasedOpenCode('http://localhost', process.cwd(), 'test')
+    vi.spyOn(raw.session, 'prompt').mockResolvedValue({
+      id: prompt.id, type: 'user', sessionID: 'session', time: prompt.time,
+      payload: { text: prompt.text }, delivery: 'queue'
+    })
+    vi.spyOn(raw.experimental.session, 'wait').mockResolvedValue(undefined)
+    const listMessages = vi.spyOn(raw.message, 'list')
     for (const [history, expected] of [
       [[prompt, previous], undefined],
       [[reply, prompt, previous], 'reply'],
       [[previous], undefined]
     ] as const) {
-      api.message.list.mockResolvedValue({ data: history, cursor: {} })
+      listMessages.mockResolvedValue({ data: [...history], cursor: {} })
       const result = await client.session.prompt({ sessionID: 'session', parts: [{ type: 'text', text: 'new question' }] })
       expect(result.data?.info.id).toBe(expected)
     }
   })
 })
 
+it('returns the whole transcript in chronological order when history spans pages', async () => {
+  const { client, raw } = createReleasedOpenCode('http://localhost', process.cwd(), 'test')
+  const recent = Array.from({ length: 100 }, (_, index) => ({
+    ...reply, id: `reply-${index}`, time: { created: index + 3 }
+  }))
+  vi.spyOn(raw.message, 'list').mockImplementation(async ({ cursor, order }) => {
+    if (cursor && order) throw new Error('Cursor cannot be combined with order')
+    if (cursor === 'older') return { data: [prompt, previous], cursor: {} }
+    return { data: [...recent].reverse(), cursor: { next: 'older' } }
+  })
+
+  const result = await client.session.messages({ sessionID: 'session' })
+  expect(result.data?.map((message) => message.info.id)).toEqual([previous.id, prompt.id, ...recent.map(({ id }) => id)])
+})
+
 describe('OpenCode 2 tool events', () => {
   it('streams tool progress and outcomes without fetching the message', async () => {
     const { raw } = createReleasedOpenCode('http://localhost', process.cwd(), 'test')
-    api.session.message.get.mockRejectedValue(new Error('Message endpoint unavailable'))
+    const getMessage = vi.spyOn(raw.session.message, 'get').mockRejectedValue(new Error('Message endpoint unavailable'))
     const data = { sessionID: 'session', assistantMessageID: 'assistant', id: 'call' }
     const base = { id: 'event', created: 1, durable: { aggregateID: 'session', seq: 1, version: 1 as const } }
     const events: OpenCodeEvent[] = [
@@ -60,7 +69,7 @@ describe('OpenCode 2 tool events', () => {
     for await (const event of v2Events(raw, { async *[Symbol.asyncIterator]() { yield* events } }, process.cwd())) {
       translated.push(event)
     }
-    expect(api.session.message.get).not.toHaveBeenCalled()
+    expect(getMessage).not.toHaveBeenCalled()
     expect(translated[2]).toMatchObject({ type: 'message.part.updated', properties: { part: {
       tool: 'write', state: { status: 'running', input: { path: 'hello.txt' }, metadata: { sessionId: 'child' } }
     } } })
