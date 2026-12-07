@@ -3,7 +3,8 @@ import { createServer, type ServerResponse } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import type { OpencodeClient } from '@opencode-ai/sdk/v2/client'
+import { SETTINGS_STORAGE_KEY } from '../../shared/settings'
+import type { RuntimeClient } from '../../main/services/runtime-client'
 
 vi.mock('electron', () => ({
   app: { getAppPath: () => process.cwd(), getPath: () => tmpdir(), setBadgeCount: () => {} },
@@ -15,12 +16,14 @@ vi.mock('electron', () => ({
     }
   }
 }))
-vi.mock('../../main/services/database', () => ({
-  database: { getPreference: () => undefined, setPreference: () => {} }
-}))
+vi.mock('../../main/services/database', () => {
+  const prefs = new Map<string, string>()
+  return { database: { getPreference: (key: string) => prefs.get(key), setPreference: (key: string, value: string) => prefs.set(key, value) } }
+})
 
 const { runtimeManager } = await import('../../main/services/runtime-manager')
 const { agentController } = await import('../../main/services/agent-controller')
+const { database } = await import('../../main/services/database')
 const { EventBridge } = await import('../../main/services/event-bridge')
 
 interface ModelMessage {
@@ -44,6 +47,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
   let root: string
   let directory: string
   let bridge: InstanceType<typeof EventBridge> | undefined
+  let runtimeMajor: 1 | 2
   const requests: ModelMessage[][] = []
   const events: Array<{ type: string; properties: unknown }> = []
   const held = new Set<ServerResponse>()
@@ -64,7 +68,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
           id: 'call_permission',
           name: 'write',
           arguments: JSON.stringify({
-            filePath: join(directory, 'hello.txt'),
+            [runtimeMajor === 2 ? 'path' : 'filePath']: join(directory, 'hello.txt'),
             content: 'hello world'
           })
         }
@@ -136,6 +140,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       XDG_STATE_HOME: join(root, 'state'),
       OPENCODE_TEST_HOME: root,
       OPENCODE_DB: join(root, 'opencode.db'),
+      OPENCODE_V2_DB: join(root, 'opencode-v2.db'),
       OPENCODE_DISABLE_DEFAULT_PLUGINS: '1'
     })) {
       vi.stubEnv(key, path)
@@ -183,11 +188,11 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
     }
   })
 
-  const messages = async (client: OpencodeClient, sessionID: string) => {
+  const messages = async (client: RuntimeClient, sessionID: string) => {
     const result = await client.session.messages({ sessionID }, { throwOnError: true })
     return result.data ?? []
   }
-  const hasAnswer = async (client: OpencodeClient, sessionID: string, text: string) => {
+  const hasAnswer = async (client: RuntimeClient, sessionID: string, text: string) => {
     const sessionMessages = await messages(client, sessionID)
     return sessionMessages.some((message) =>
       message.info.role === 'assistant' &&
@@ -197,20 +202,26 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
 
   it('persists prompts, streams replies, handles tools and aborts, and resumes after restart', { timeout: 120_000 }, async () => {
     const runtime = await runtimeManager.ensureRuntime(directory)
+    if ((await runtimeManager.installations()).length === 1) {
+      await expect(runtimeManager.ensureRuntime(directory, runtime.major === 1 ? 2 : 1)).rejects.toThrow('not found')
+    }
+    runtimeMajor = runtime.major
     expect(runtime.version).toBeTruthy()
-    const probe = await runtime.client.session.create({ title: 'Saved prompt' }, { throwOnError: true })
-    const probeID = probe.data!.id
-    await runtime.client.session.prompt(
-      { sessionID: probeID, noReply: true, parts: [{ type: 'text', text: 'saved prompt' }] },
-      { throwOnError: true }
-    )
-    expect((await messages(runtime.client, probeID)).flatMap((message) => message.parts)).toEqual(
-      expect.arrayContaining([expect.objectContaining({ type: 'text', text: 'saved prompt' })])
-    )
+    if (runtime.major === 1) {
+      const probe = await runtime.client.session.create({ title: 'Saved prompt' }, { throwOnError: true })
+      const probeID = probe.data!.id
+      await runtime.client.session.prompt(
+        { sessionID: probeID, noReply: true, parts: [{ type: 'text', text: 'saved prompt' }] },
+        { throwOnError: true }
+      )
+      expect((await messages(runtime.client, probeID)).flatMap((message) => message.parts)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ type: 'text', text: 'saved prompt' })])
+      )
+      await runtime.client.session.delete({ sessionID: probeID }, { throwOnError: true })
+    }
     if (process.env.OPENCODE_EXPECT_COMPAT) {
       expect(runtime.messagePersistenceCompat).toBe(process.env.OPENCODE_EXPECT_COMPAT === '1')
     }
-    await runtime.client.session.delete({ sessionID: probeID }, { throwOnError: true })
     expect(
       (await runtime.client.session.list()).data?.some((session) => session.title === 'OCO compatibility check')
     ).toBe(false)
@@ -223,6 +234,9 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       request.some((message) => message.role === 'user' && JSON.stringify(message.content).includes('compat-stream'))
     )).toBe(true)
     await until(() => events.some((event) => event.type === 'message.part.delta'))
+    await until(() => events.some(({ type, properties }) =>
+      type === 'session.idle' && (properties as { sessionID: string }).sessionID === stream.sessionId
+    ), 5_000)
 
     const permission = await agentController.launchAgent({ directory, model: 'compat/compat', prompt: 'compat-permission' })
     let permissionID: string | undefined
@@ -278,5 +292,61 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       request.some((message) => message.role === 'assistant' && JSON.stringify(message.content).includes('STREAM_OK')) &&
       request.some((message) => message.role === 'user' && JSON.stringify(message.content).includes('compat-resume'))
     )).toBe(true)
+  })
+
+  it.skipIf(!process.env.OPENCODE_V2_PATH)('resumes migrated history in the same fleet row and preserves both runtime choices on restore', { timeout: 120_000 }, async () => {
+    expect(await runtimeManager.installations()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ major: 1 }), expect.objectContaining({ major: 2 })
+    ]))
+    const source = await runtimeManager.ensureRuntime(directory, 1)
+    runtimeMajor = source.major
+    const legacy = await agentController.launchAgent({ directory, title: 'Legacy history', model: 'compat/compat', prompt: 'compat-stream' })
+    const remaining = await agentController.launchAgent({ directory, title: 'Stay on OpenCode 1' })
+    const sessionId = legacy.sessionId
+    const agentId = legacy.id
+    agentController.updateAgentMeta(agentId, { taskSummary: 'Kept fleet summary' })
+    await until(() => hasAnswer(source.client, sessionId, 'STREAM_OK'))
+    await until(async () => (await source.client.session.status()).data?.[sessionId]?.type !== 'busy')
+
+    expect(await runtimeManager.ensureRuntime(directory)).toBe(source)
+    database.setPreference(SETTINGS_STORAGE_KEY, JSON.stringify({ defaultRuntimeMajor: 2 }))
+    const target = await runtimeManager.ensureRuntime(directory)
+    expect(target.major).toBe(2)
+    expect(target.id).not.toBe(source.id)
+    const sessions = await agentController.listSessions(directory, 100, 2)
+    expect(sessions.sessions.find((entry) => entry.id === sessionId)).toMatchObject({
+      id: sessionId, directory, title: 'Legacy history', runtimeMajor: 2, upgradeFromV1: true
+    })
+    expect(await agentController.getSessionFirstPrompt(directory, sessionId, 2)).toBe('compat-stream')
+    const resumed = await agentController.resumeAgent({ directory, sessionId, runtimeMajor: 2 })
+    expect(resumed).toMatchObject({ id: agentId, sessionId, runtimeMajor: 2, taskSummary: 'Kept fleet summary' })
+    const requestStart = requests.length
+    await agentController.sendMessage(agentId, 'compat-resume')
+    await until(() => hasAnswer(target.client, sessionId, 'RESUME_OK'))
+    expect(await hasAnswer(source.client, sessionId, 'RESUME_OK')).toBe(false)
+    expect(requests.slice(requestStart).some((request) =>
+      request.some((message) => message.role === 'assistant' && JSON.stringify(message.content).includes('STREAM_OK')) &&
+      request.some((message) => message.role === 'user' && JSON.stringify(message.content).includes('compat-resume'))
+    )).toBe(true)
+
+    const newer = await agentController.launchAgent({ directory, title: 'Created after the snapshot', runtimeMajor: 1 })
+    await expect(agentController.resumeAgent({ directory, sessionId: newer.sessionId, runtimeMajor: 2 })).rejects.toThrow()
+    expect(agentController.getAgent(newer.id)).toMatchObject({ sessionId: newer.sessionId, runtimeMajor: 1, runtimeId: source.id })
+
+    await agentController.sendMessage(remaining.id, 'compat-stream')
+    await until(() => hasAnswer(source.client, remaining.sessionId, 'STREAM_OK'))
+    await until(async () => (await source.client.session.status()).data?.[remaining.sessionId]?.type !== 'busy')
+    await agentController.stopRuntime(source.id)
+    await expect(agentController.resumeAgent({ directory, sessionId: remaining.sessionId, runtimeMajor: 2 }))
+      .rejects.toThrow('newer than the migrated session')
+    expect(agentController.getAgent(remaining.id)).toMatchObject({ runtimeMajor: 1, runtimeId: source.id })
+
+    await Promise.all(runtimeManager.getAllRuntimes().map(({ id }) => agentController.stopRuntime(id)))
+    agentController.stopAll()
+    await agentController.restorePersistedAgents()
+    expect(agentController.getAgent(agentId)).toMatchObject({ id: agentId, sessionId, runtimeMajor: 2, taskSummary: 'Kept fleet summary' })
+    expect(agentController.getAgent(remaining.id)).toMatchObject({ sessionId: remaining.sessionId, runtimeMajor: 1 })
+    const restored = runtimeManager.getRuntime(agentController.getAgent(agentId)!.runtimeId)!
+    expect(await hasAnswer(restored.client, sessionId, 'RESUME_OK')).toBe(true)
   })
 })

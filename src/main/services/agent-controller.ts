@@ -1,5 +1,8 @@
 import { BrowserWindow } from 'electron'
-import type { OpencodeClient, TextPartInput, FilePartInput } from '@opencode-ai/sdk/v2/client'
+import { realpathSync } from 'node:fs'
+import type { TextPartInput, FilePartInput } from '@opencode-ai/sdk/v2/client'
+import type { OpenCodeMajor } from '../../shared/opencode'
+import type { RuntimeClient, RuntimeSession } from './runtime-client'
 import { buildSessionOwnerIndex, collectChildSessionTranscripts, dropSettledToolRequests, groupRequestsByOwner } from './child-session-hydration'
 import { runtimeManager, type RuntimeInfo } from './runtime-manager'
 import { EventBridge } from './event-bridge'
@@ -8,7 +11,7 @@ import { database } from './database'
 import { workspaceManager } from './workspace-manager'
 import { leaseRegistry } from './lease-registry'
 import { getForkedTitle } from '../../shared/project'
-import type { SessionListPage } from '../../shared/session-browser'
+import type { SessionListEntry, SessionListPage } from '../../shared/session-browser'
 
 interface Attachment {
   id?: string
@@ -221,6 +224,7 @@ function buildImportContextBlob(input: {
 export interface AgentHandle {
   id: string
   runtimeId: string
+  runtimeMajor?: OpenCodeMajor
   sessionId: string
   directory: string
   projectName: string
@@ -245,6 +249,7 @@ export interface AgentHandle {
 
 interface PersistedAgentHandle {
   id: string
+  runtimeMajor?: OpenCodeMajor
   sessionId: string
   directory: string
   prompt: string
@@ -306,7 +311,11 @@ class AgentController {
     }
 
     const results = await Promise.allSettled(
-      persistedAgents.map((persistedAgent) => this.ensureBridgeForDirectory(persistedAgent.directory))
+      persistedAgents.map(async (agent) => {
+        const runtime = await this.ensureBridgeForDirectory(agent.directory, agent.runtimeMajor ?? 1)
+        if (runtime.major === 2) await this.getReleasedSession(runtime, agent.sessionId)
+        return runtime
+      })
     )
 
     const restoredHandles: Array<{ handle: AgentHandle; runtime: RuntimeInfo }> = []
@@ -327,6 +336,7 @@ class AgentController {
       const handle: AgentHandle = {
         id: persistedAgent.id,
         runtimeId: runtime?.id ?? '',
+        runtimeMajor: runtime?.major ?? persistedAgent.runtimeMajor ?? 1,
         sessionId: persistedAgent.sessionId,
         directory: persistedAgent.directory,
         projectName: directoryContext.repoName,
@@ -352,7 +362,7 @@ class AgentController {
     }
 
     await Promise.allSettled(
-      restoredHandles.map(({ handle, runtime }) => this.reconcileModelFromSession(handle, runtime.client))
+      restoredHandles.map(({ handle, runtime }) => this.reconcileModelFromSession(handle, runtime))
     )
     this.persistAgents()
     this.restored = true
@@ -369,6 +379,7 @@ class AgentController {
     title?: string
     model?: string
     modelVariant?: string
+    runtimeMajor?: OpenCodeMajor
     attachments?: Attachment[]
     /** Renderer-generated correlation id. Echoed back on `agent:launched` so the
      *  renderer can retire the optimistic placeholder row it created up front. */
@@ -377,7 +388,7 @@ class AgentController {
     const { directory, prompt, title, model, modelVariant, attachments, launchId } = options
 
     // Ensure we have a runtime for this directory
-    const runtime = await this.ensureBridgeForDirectory(directory)
+    const runtime = await this.ensureBridgeForDirectory(directory, options.runtimeMajor)
     const client = runtime.client
     const directoryContext = workspaceManager.getDirectoryContext(directory)
     runtimeManager.touchRuntimeActivity(runtime.id)
@@ -408,6 +419,7 @@ class AgentController {
     const handle: AgentHandle = {
       id: agentId,
       runtimeId: runtime.id,
+      runtimeMajor: runtime.major,
       sessionId: session.id,
       directory,
       projectName: directoryContext.repoName,
@@ -433,6 +445,7 @@ class AgentController {
     this.broadcastToRenderer('agent:launched', {
       id: agentId,
       runtimeId: runtime.id,
+      runtimeMajor: runtime.major,
       sessionId: session.id,
       directory,
       projectName: handle.projectName,
@@ -969,9 +982,9 @@ class AgentController {
    * List all providers using any available runtime.
    * Useful for settings/launch screens where no specific agent is selected.
    */
-  async getProvidersFromAnyRuntime(directory?: string): Promise<unknown> {
+  async getProvidersFromAnyRuntime(directory?: string, runtimeMajor?: OpenCodeMajor): Promise<unknown> {
     if (directory) {
-      const runtime = await runtimeManager.ensureRuntime(directory)
+      const runtime = await this.ensureBridgeForDirectory(directory, runtimeMajor)
       runtimeManager.touchRuntimeActivity(runtime.id)
       const result = await runtime.client.config.providers({ directory })
       return result.data
@@ -979,6 +992,7 @@ class AgentController {
 
     // Try to find any agent with a known runtime
     for (const handle of this.agents.values()) {
+      if (runtimeMajor !== undefined && handle.runtimeMajor !== runtimeMajor) continue
       try {
         const runtime = await this.ensureRuntimeForAgent(handle)
         const result = await runtime.client.config.providers({
@@ -998,15 +1012,16 @@ class AgentController {
    * Get config from any available runtime.
    * Useful for inferring the system default model on launch screens.
    */
-  async getConfigFromAnyRuntime(directory?: string): Promise<unknown> {
+  async getConfigFromAnyRuntime(directory?: string, runtimeMajor?: OpenCodeMajor): Promise<unknown> {
     if (directory) {
-      const runtime = await runtimeManager.ensureRuntime(directory)
+      const runtime = await runtimeManager.ensureRuntime(directory, runtimeMajor)
       runtimeManager.touchRuntimeActivity(runtime.id)
       const result = await runtime.client.config.get({ directory })
       return result.data
     }
 
     for (const handle of this.agents.values()) {
+      if (runtimeMajor !== undefined && handle.runtimeMajor !== runtimeMajor) continue
       try {
         const runtime = await this.ensureRuntimeForAgent(handle)
         const result = await runtime.client.config.get({
@@ -1165,7 +1180,7 @@ class AgentController {
    */
   private async resolveCompactionModel(
     handle: AgentHandle,
-    client: OpencodeClient
+    client: RuntimeClient
   ): Promise<{ providerID: string; modelID: string } | null> {
     if (handle.modelOverride?.providerID && handle.modelOverride.modelID) {
       return {
@@ -1343,6 +1358,7 @@ class AgentController {
         if (result.data) {
           const sessionStatuses = result.data as Record<string, { type: string }>
           for (const handle of handles) {
+            if (handle.runtimeId !== runtimeId) continue
             this.releaseIdleTransientTurn(handle.sessionId, sessionStatuses, awaitingIdleTokens.get(handle.sessionId))
             statuses[handle.sessionId] = {
               agentId: handle.id,
@@ -1481,9 +1497,9 @@ class AgentController {
    * List existing OpenCode sessions for a directory.
    * Spins up a temporary runtime if needed, then queries the SDK.
    */
-  async listSessions(directory: string, limit = 100): Promise<SessionListPage> {
+  async listSessions(directory: string, limit = 100, runtimeMajor?: OpenCodeMajor): Promise<SessionListPage> {
     if (!Number.isInteger(limit) || limit < 1) throw new Error('Invalid session limit')
-    const runtime = await this.ensureBridgeForDirectory(directory)
+    const runtime = await this.ensureBridgeForDirectory(directory, runtimeMajor)
     runtimeManager.touchRuntimeActivity(runtime.id)
 
     const result = await runtime.client.session.list({
@@ -1496,24 +1512,29 @@ class AgentController {
 
     const sessions = result.data
 
-    const activeSessionIds = this.getActiveSessionIds()
+    const tracked = new Map(this.getAllAgents().map((agent) => [agent.sessionId, agent]))
 
     return {
       hasMore: sessions.length > limit,
-      sessions: sessions.slice(0, limit)
-        .filter((session) => !activeSessionIds.has(session.id) && !session.parentID)
-        .map((session) => ({
+      sessions: sessions.slice(0, limit).flatMap((session) => {
+        const agent = tracked.get(session.id)
+        const upgradeFromV1 = runtime.major === 2 && agent !== undefined && (agent.runtimeMajor ?? 1) === 1
+        if (session.parentID || (agent && !upgradeFromV1)) return []
+        return [{
           id: session.id,
+          runtimeMajor: runtime.major,
+          ...(upgradeFromV1 && { upgradeFromV1: true }),
           title: session.title ?? session.id,
           directory: session.directory ?? directory,
           createdAt: session.time?.created ?? 0,
           updatedAt: session.time?.updated ?? 0
-        }))
+        }]
+      })
     }
   }
 
-  async getSessionFirstPrompt(directory: string, sessionId: string): Promise<string> {
-    const runtime = await this.ensureBridgeForDirectory(directory)
+  async getSessionFirstPrompt(directory: string, sessionId: string, runtimeMajor?: OpenCodeMajor): Promise<string> {
+    const runtime = await this.ensureBridgeForDirectory(directory, runtimeMajor)
     runtimeManager.touchRuntimeActivity(runtime.id)
     let before: string | undefined
     let firstPrompt = ''
@@ -1525,7 +1546,7 @@ class AgentController {
         directory, sessionID: sessionId, limit: 100, ...(before ? { before } : {})
       }, { signal })
       if (!result.data) throw new Error('Failed to read session preview')
-      const messages = [...result.data].sort((a, b) => a.info.id.localeCompare(b.info.id))
+      const messages = [...result.data].sort((a, b) => a.info.time.created - b.info.time.created || a.info.id.localeCompare(b.info.id))
       for (const message of [...messages].reverse()) {
         if (message.info.role !== 'user') continue
         const text = message.parts
@@ -1534,8 +1555,8 @@ class AgentController {
           .join('\n').trim()
         if (text) firstPrompt = text
       }
-      if (messages.length < 100) return firstPrompt
-      const oldestId = messages[0].info.id
+      if (result.nextCursor === null || (result.nextCursor === undefined && messages.length < 100)) return firstPrompt
+      const oldestId = result.nextCursor ?? messages[0].info.id
       if (seen.has(oldestId)) throw new Error('Session preview pagination did not advance')
       seen.add(oldestId)
       before = oldestId
@@ -1548,14 +1569,8 @@ class AgentController {
    * Uses session.list without a directory filter, then excludes active
    * and subagent sessions.
    */
-  async listSessionsByProject(projectDirectory: string): Promise<Array<{
-    id: string
-    title: string
-    directory: string
-    createdAt: number
-    updatedAt: number
-  }>> {
-    const runtime = await this.ensureBridgeForDirectory(projectDirectory)
+  async listSessionsByProject(projectDirectory: string, runtimeMajor?: OpenCodeMajor): Promise<SessionListEntry[]> {
+    const runtime = await this.ensureBridgeForDirectory(projectDirectory, runtimeMajor)
     runtimeManager.touchRuntimeActivity(runtime.id)
 
     const result = await runtime.client.session.list({
@@ -1579,6 +1594,7 @@ class AgentController {
       .filter((session) => !activeSessionIds.has(session.id) && !session.parentID)
       .map((session) => ({
         id: session.id,
+        runtimeMajor: runtime.major,
         title: session.title ?? session.id,
         directory: session.directory ?? projectDirectory,
         createdAt: session.time?.created ?? 0,
@@ -1608,6 +1624,8 @@ class AgentController {
     title?: string
     model?: string
     modelVariant?: string
+    runtimeMajor?: OpenCodeMajor
+    sourceRuntimeMajor?: OpenCodeMajor
     /** Renderer-generated correlation id. See `launchAgent`. */
     launchId?: string
   }): Promise<AgentHandle> {
@@ -1615,7 +1633,7 @@ class AgentController {
 
     // Target runtime hosts the new session. Source runtime only reads the
     // transcript. It may be the same runtime, but we do not rely on that.
-    const targetRuntime = await this.ensureBridgeForDirectory(targetDirectory)
+    const targetRuntime = await this.ensureBridgeForDirectory(targetDirectory, options.runtimeMajor)
     const targetClient = targetRuntime.client
     const directoryContext = workspaceManager.getDirectoryContext(targetDirectory)
     runtimeManager.touchRuntimeActivity(targetRuntime.id)
@@ -1625,7 +1643,7 @@ class AgentController {
     let sourceTitle: string | undefined
     let sourceMessages: HistoricalSessionMessage[] = []
     try {
-      const sourceRuntime = await this.ensureBridgeForDirectory(sourceDirectory)
+      const sourceRuntime = await this.ensureBridgeForDirectory(sourceDirectory, options.sourceRuntimeMajor ?? options.runtimeMajor)
       runtimeManager.touchRuntimeActivity(sourceRuntime.id)
       const sessionInfo = await sourceRuntime.client.session.get({
         sessionID: sourceSessionId,
@@ -1659,6 +1677,7 @@ class AgentController {
     const handle: AgentHandle = {
       id: agentId,
       runtimeId: targetRuntime.id,
+      runtimeMajor: targetRuntime.major,
       sessionId: newSession.id,
       directory: targetDirectory,
       projectName: directoryContext.repoName,
@@ -1683,6 +1702,7 @@ class AgentController {
     this.broadcastToRenderer('agent:launched', {
       id: agentId,
       runtimeId: targetRuntime.id,
+      runtimeMajor: targetRuntime.major,
       sessionId: newSession.id,
       directory: targetDirectory,
       projectName: handle.projectName,
@@ -1737,24 +1757,41 @@ class AgentController {
     directory: string
     sessionId: string
     title?: string
+    runtimeMajor?: OpenCodeMajor
   }): Promise<AgentHandle> {
     const { directory, sessionId, title } = options
 
-    const runtime = await this.ensureBridgeForDirectory(directory)
+    const findExisting = () => this.getAllAgents().find((agent) => agent.sessionId === sessionId)
+    const tracked = findExisting()
+    const runtime = await this.ensureBridgeForDirectory(directory, options.runtimeMajor ?? (tracked ? tracked.runtimeMajor ?? 1 : undefined))
+    const session = runtime.major === 2 ? await this.getReleasedSession(runtime, sessionId) : undefined
+    const existing = findExisting()
+    if (tracked && existing !== tracked) throw new Error('The fleet row changed while restoring this session. Try again.')
+    if (existing && existing.directory !== directory &&
+      (!session || realpathSync(existing.directory) !== session.directory)) {
+      throw new Error('The session is already tracked in a different directory')
+    }
+    if (existing && runtime.major !== undefined && (existing.runtimeMajor ?? 1) !== runtime.major) {
+      if (options.runtimeMajor !== 2 || (existing.runtimeMajor ?? 1) !== 1 || !session) {
+        throw new Error(`This session is already tracked on OpenCode ${existing.runtimeMajor ?? 1}`)
+      }
+      await this.checkV1Upgrade(existing, session)
+    }
     const directoryContext = workspaceManager.getDirectoryContext(directory)
     runtimeManager.touchRuntimeActivity(runtime.id)
 
-    const existing = this.getAllAgents().find((agent) => agent.sessionId === sessionId && agent.directory === directory)
     if (existing) {
       existing.runtimeId = runtime.id
+      existing.runtimeMajor = runtime.major
       existing.bridge = this.bridges.get(runtime.id)!
       if (title !== undefined) existing.title = title
       this.persistAgents()
       this.broadcastToRenderer('agent:launched', {
         id: existing.id,
         runtimeId: existing.runtimeId,
+        runtimeMajor: existing.runtimeMajor,
         sessionId,
-        directory,
+        directory: existing.directory,
         projectName: existing.projectName,
         branchName: existing.branchName,
         isWorktree: existing.isWorktree,
@@ -1767,12 +1804,13 @@ class AgentController {
       return existing
     }
 
-    const sessionTitle = title ?? `resumed-${this.nextId}`
+    const sessionTitle = title ?? session?.title ?? `resumed-${this.nextId}`
 
     const agentId = `agent-${this.nextId++}`
     const handle: AgentHandle = {
       id: agentId,
       runtimeId: runtime.id,
+      runtimeMajor: runtime.major,
       sessionId,
       directory,
       projectName: directoryContext.repoName,
@@ -1787,12 +1825,13 @@ class AgentController {
     }
 
     this.agents.set(agentId, handle)
-    await this.reconcileModelFromSession(handle, runtime.client)
+    await this.reconcileModelFromSession(handle, runtime, session)
     this.persistAgents()
 
     this.broadcastToRenderer('agent:launched', {
       id: agentId,
       runtimeId: runtime.id,
+      runtimeMajor: runtime.major,
       sessionId,
       directory,
       projectName: handle.projectName,
@@ -1808,6 +1847,35 @@ class AgentController {
     console.log(`[AgentController] Resumed agent ${agentId} (session ${sessionId}) in ${directory}`)
 
     return handle
+  }
+
+  private async checkV1Upgrade(handle: AgentHandle, migrated: RuntimeSession): Promise<void> {
+    const { id, directory, sessionId, runtimeId } = handle
+    const userAction = this.lastUserActionAt.get(id)
+    const source = await runtimeManager.ensureRuntime(directory, 1)
+    const request = { signal: AbortSignal.timeout(5_000), throwOnError: true }
+    const [statuses, session] = await Promise.all([
+      source.client.session.status({ directory }, request),
+      source.client.session.get({ directory, sessionID: sessionId }, request)
+    ])
+    if (!statuses.data || (statuses.data[sessionId]?.type ?? 'idle') !== 'idle') {
+      throw new Error('Wait for the OpenCode 1 session to finish before switching')
+    }
+    const updated = session.data?.time?.updated
+    const migratedUpdated = migrated.time?.updated
+    if (session.data?.id !== sessionId || updated === undefined || migratedUpdated === undefined) {
+      throw new Error('Could not verify the OpenCode 1 session against the migrated copy')
+    }
+    if (updated !== migratedUpdated) {
+      throw new Error(updated > migratedUpdated
+        ? 'OpenCode 1 has changes newer than the migrated session'
+        : 'The OpenCode 2 session has changed since migration')
+    }
+    if (leaseRegistry.hasActiveLeaseForDirectory(directory, sessionId) || this.stallRecoveries.has(id) ||
+      this.agents.get(id) !== handle || handle.runtimeId !== runtimeId || handle.sessionId !== sessionId ||
+      this.lastUserActionAt.get(id) !== userAction) {
+      throw new Error('The OpenCode 1 session is in use. Try again when it is idle.')
+    }
   }
 
   getAgent(agentId: string): AgentHandle | undefined {
@@ -1919,15 +1987,15 @@ class AgentController {
     notificationService.updateBadgeCount(blockedCount)
   }
 
-  private async ensureBridgeForDirectory(directory: string): Promise<RuntimeInfo> {
-    const runtime = await runtimeManager.ensureRuntime(directory)
+  private async ensureBridgeForDirectory(directory: string, major?: OpenCodeMajor): Promise<RuntimeInfo> {
+    const runtime = await runtimeManager.ensureRuntime(directory, major)
 
     if (!this.bridges.has(runtime.id)) {
       const bridge = new EventBridge(
         runtime.id,
         directory,
         runtime.client,
-        (event) => this.recordSessionActivity(event)
+        (event) => this.recordSessionActivity(event, runtime.id)
       )
       this.bridges.set(runtime.id, bridge)
       await bridge.start()
@@ -1936,10 +2004,15 @@ class AgentController {
     return runtime
   }
 
-  private recordSessionActivity(event: { type: string; properties: unknown }): void {
+  private recordSessionActivity(event: { type: string; properties: unknown }, runtimeId: string): void {
     const properties = event.properties as Record<string, unknown>
+    const info = properties.info as Record<string, unknown> | undefined
+    const nested = (properties.part as Record<string, unknown> | undefined) ?? info
+    const sessionId = (properties.sessionID ?? nested?.sessionID) as string | undefined
+    const ownerID = (info?.parentID ?? sessionId ?? info?.id) as string | undefined
+    const owner = this.getAllAgents().find((agent) => agent.sessionId === ownerID)
+    if (owner?.runtimeId && owner.runtimeId !== runtimeId) return
     if (event.type === 'session.created') {
-      const info = properties.info as Record<string, unknown> | undefined
       const childSessionId = info?.id as string | undefined
       const parentSessionId = info?.parentID as string | undefined
       if (childSessionId && parentSessionId) this.sessionParents.set(childSessionId, parentSessionId)
@@ -1947,7 +2020,6 @@ class AgentController {
     }
     if (event.type === 'session.idle' || event.type === 'session.status') {
       const status = properties.status as Record<string, unknown> | undefined
-      const sessionId = properties.sessionID as string | undefined
       if (sessionId && (event.type === 'session.idle' || status?.type === 'idle')) {
         this.transientTurnsAwaitingIdle.delete(sessionId)
       }
@@ -1956,8 +2028,6 @@ class AgentController {
     if (!event.type.startsWith('message.') && event.type !== 'question.asked' && event.type !== 'permission.asked') {
       return
     }
-    const nested = (properties.part ?? properties.info) as Record<string, unknown> | undefined
-    const sessionId = (properties.sessionID ?? nested?.sessionID) as string | undefined
     if (!sessionId) return
     if (event.type === 'message.updated') {
       this.syncModelFromUserMessage(sessionId, nested)
@@ -2075,15 +2145,32 @@ class AgentController {
     return typeof time?.created === 'number' ? time.created : Date.now()
   }
 
-  private async reconcileModelFromSession(handle: AgentHandle, client: OpencodeClient): Promise<void> {
+  private async getReleasedSession(runtime: RuntimeInfo, sessionID: string): Promise<RuntimeSession> {
+    const { data } = await runtime.client.session.get({ sessionID, directory: runtime.directory }, {
+      signal: AbortSignal.timeout(10_000), throwOnError: true
+    })
+    if (data?.id !== sessionID) throw new Error(`OpenCode 2 did not find session ${sessionID}`)
+    if (data.directory !== realpathSync(runtime.directory)) throw new Error('OpenCode 2 session directory does not match the agent')
+    return data
+  }
+
+  private async reconcileModelFromSession(handle: AgentHandle, runtime: RuntimeInfo, session?: RuntimeSession): Promise<void> {
     try {
-      const result = await client.session.messages({
+      if (runtime.major === 2) {
+        const model = (session ?? await this.getReleasedSession(runtime, handle.sessionId)).model
+        if (!handle.modelOverride && !handle.modelUpdatedAt && model) {
+          handle.modelOverride = { providerID: model.providerID, modelID: model.modelID }
+          handle.variantOverride = model.variant === 'default' ? undefined : model.variant
+        }
+        return
+      }
+      const result = await runtime.client.session.messages({
         sessionID: handle.sessionId,
         directory: handle.directory
       })
       let latest: Record<string, unknown> | undefined
-      for (const entry of (result.data ?? []) as Array<{ info?: Record<string, unknown> }>) {
-        const info = entry.info
+      for (const entry of result.data ?? []) {
+        const info = { ...entry.info }
         if (info?.role !== 'user' || !info.model) continue
         if (!latest || this.getModelMessageCreatedAt(info) >= this.getModelMessageCreatedAt(latest)) {
           latest = info
@@ -2102,13 +2189,17 @@ class AgentController {
     // Runtime was stopped (idle timeout, crash, etc.) — spin up a fresh one.
     // OpenCode persists sessions to disk, so the existing sessionId remains valid.
     console.log(`[AgentController] Reconnecting agent ${handle.id} to a new runtime`)
-    const runtime = await this.ensureBridgeForDirectory(handle.directory)
+    const runtime = await this.ensureBridgeForDirectory(handle.directory, handle.runtimeMajor)
+    if (runtime.major === 2) await this.getReleasedSession(runtime, handle.sessionId)
     handle.runtimeId = runtime.id
+    handle.runtimeMajor = runtime.major
     handle.bridge = this.bridges.get(runtime.id)!
+    this.persistAgents()
 
     this.broadcastToRenderer('agent:launched', {
       id: handle.id,
       runtimeId: handle.runtimeId,
+      runtimeMajor: handle.runtimeMajor,
       sessionId: handle.sessionId,
       directory: handle.directory,
       projectName: handle.projectName,
@@ -2202,6 +2293,7 @@ class AgentController {
   private persistAgents(): void {
     const persistedAgents: PersistedAgentHandle[] = Array.from(this.agents.values()).map((agent) => ({
       id: agent.id,
+      runtimeMajor: agent.runtimeMajor,
       sessionId: agent.sessionId,
       directory: agent.directory,
       prompt: agent.prompt,

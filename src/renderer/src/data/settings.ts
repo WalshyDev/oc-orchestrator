@@ -1,3 +1,8 @@
+import type { OpenCodeMajor } from '../../../shared/opencode'
+import { preferredOpenCodeMajor, SETTINGS_STORAGE_KEY } from '../../../shared/settings'
+
+export { SETTINGS_STORAGE_KEY }
+
 export interface NotificationPrefs {
   needs_approval: boolean
   needs_input: boolean
@@ -37,6 +42,7 @@ export const OUTPUT_VERBOSITY_OPTIONS: ReadonlyArray<{ value: OutputVerbosity; l
 ]
 
 export interface AppSettings {
+  defaultRuntimeMajor: OpenCodeMajor
   model: string
   modelVariant: string
   editor: string
@@ -49,8 +55,6 @@ export interface AppSettings {
   autoRecoverStalledResponses: boolean
   soundEnabled: boolean
 }
-
-export const SETTINGS_STORAGE_KEY = 'oc-orchestrator:settings'
 
 export const DEFAULT_CREATE_PR_PROMPT = `Prepare this work for review.
 
@@ -76,6 +80,7 @@ export function parseSlashCommand(text: string): { name: string; args: string } 
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  defaultRuntimeMajor: 1,
   model: 'auto',
   modelVariant: 'auto',
   editor: 'vscode',
@@ -137,6 +142,7 @@ function parseSettings(stored: string | null): AppSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...currentSettings,
+      defaultRuntimeMajor: preferredOpenCodeMajor(parsed.defaultRuntimeMajor),
       notifications: {
         ...DEFAULT_SETTINGS.notifications,
         ...(parsed.notifications ?? {}),

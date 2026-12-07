@@ -1,7 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ProjectSettings } from '../shared/project'
 import type { FolderSnapshot } from '../shared/folders'
-import type { SessionListPage } from '../shared/session-browser'
+import type { SessionListEntry, SessionListPage } from '../shared/session-browser'
+import type { OpenCodeInstallation, OpenCodeMajor } from '../shared/opencode'
 
 export interface IpcResult<T = unknown> {
   ok: boolean
@@ -19,7 +20,9 @@ interface Attachment {
 interface ImportSessionOptions {
   sourceSessionId: string
   sourceDirectory: string
+  sourceRuntimeMajor?: OpenCodeMajor
   targetDirectory: string
+  runtimeMajor?: OpenCodeMajor
   title?: string
   model?: string
   modelVariant?: string
@@ -29,6 +32,7 @@ interface ImportSessionOptions {
 interface AgentPayload {
   id: string
   runtimeId: string
+  runtimeMajor?: OpenCodeMajor
   sessionId: string
   directory: string
   projectName: string
@@ -41,7 +45,7 @@ interface AgentPayload {
 
 const api = {
   // ── Agent Operations ──
-  launchAgent: (options: { directory: string; prompt?: string; title?: string; model?: string; modelVariant?: string; attachments?: Attachment[]; launchId?: string }): Promise<IpcResult> =>
+  launchAgent: (options: { directory: string; prompt?: string; title?: string; model?: string; modelVariant?: string; runtimeMajor?: OpenCodeMajor; attachments?: Attachment[]; launchId?: string }): Promise<IpcResult> =>
     ipcRenderer.invoke('agent:launch', options),
 
   sendMessage: (agentId: string, text: string, agent?: string, attachments?: Attachment[]): Promise<IpcResult> =>
@@ -110,19 +114,19 @@ const api = {
   sendMessageWithModel: (agentId: string, text: string, providerID: string, modelID: string, attachments?: Attachment[]): Promise<IpcResult> =>
     ipcRenderer.invoke('agent:send-message-with-model', agentId, text, providerID, modelID, attachments),
 
-  listSessions: (directory: string, limit?: number): Promise<IpcResult<SessionListPage>> =>
-    ipcRenderer.invoke('session:list', directory, limit),
+  listSessions: (directory: string, limit?: number, runtimeMajor?: OpenCodeMajor): Promise<IpcResult<SessionListPage>> =>
+    ipcRenderer.invoke('session:list', directory, limit, runtimeMajor),
 
-  getSessionFirstPrompt: (directory: string, sessionId: string): Promise<IpcResult<string>> =>
-    ipcRenderer.invoke('session:first-prompt', directory, sessionId),
+  getSessionFirstPrompt: (directory: string, sessionId: string, runtimeMajor?: OpenCodeMajor): Promise<IpcResult<string>> =>
+    ipcRenderer.invoke('session:first-prompt', directory, sessionId, runtimeMajor),
 
-  listSessionsByProject: (projectDirectory: string): Promise<IpcResult<Array<{ id: string; title: string; directory: string; createdAt: number; updatedAt: number }>>> =>
-    ipcRenderer.invoke('session:list-by-project', projectDirectory),
+  listSessionsByProject: (projectDirectory: string, runtimeMajor?: OpenCodeMajor): Promise<IpcResult<SessionListEntry[]>> =>
+    ipcRenderer.invoke('session:list-by-project', projectDirectory, runtimeMajor),
 
   importSession: (options: ImportSessionOptions): Promise<IpcResult<AgentPayload>> =>
     ipcRenderer.invoke('session:import', options),
 
-  resumeAgent: (options: { directory: string; sessionId: string; title?: string }): Promise<IpcResult> =>
+  resumeAgent: (options: { directory: string; sessionId: string; title?: string; runtimeMajor?: OpenCodeMajor }): Promise<IpcResult> =>
     ipcRenderer.invoke('agent:resume', options),
 
   listAgents: (): Promise<IpcResult> =>
@@ -150,17 +154,20 @@ const api = {
     ipcRenderer.invoke('agent:list-permissions'),
 
   // ── Runtime Operations ──
+  listOpenCodeInstallations: (): Promise<IpcResult<OpenCodeInstallation[]>> =>
+    ipcRenderer.invoke('runtime:installations'),
+
   listRuntimes: (): Promise<IpcResult> =>
     ipcRenderer.invoke('runtime:list'),
 
   stopRuntime: (runtimeId: string): Promise<IpcResult> =>
     ipcRenderer.invoke('runtime:stop', runtimeId),
 
-  listAllProviders: (directory?: string): Promise<IpcResult> =>
-    ipcRenderer.invoke('runtime:providers', directory),
+  listAllProviders: (directory?: string, runtimeMajor?: OpenCodeMajor): Promise<IpcResult> =>
+    ipcRenderer.invoke('runtime:providers', directory, runtimeMajor),
 
-  getSystemConfig: (directory?: string): Promise<IpcResult> =>
-    ipcRenderer.invoke('runtime:config', directory),
+  getSystemConfig: (directory?: string, runtimeMajor?: OpenCodeMajor): Promise<IpcResult> =>
+    ipcRenderer.invoke('runtime:config', directory, runtimeMajor),
 
   listAllCommands: (): Promise<IpcResult> =>
     ipcRenderer.invoke('runtime:commands'),
@@ -332,7 +339,7 @@ const api = {
     return () => ipcRenderer.removeListener('opencode:event', handler)
   },
 
-  onAgentLaunched: (callback: (data: { id: string; runtimeId: string; sessionId: string; directory: string; projectName: string; branchName: string; isWorktree: boolean; workspaceName: string; prompt: string; title: string; modelOverride?: { providerID: string; modelID: string }; variantOverride?: string; launchId?: string }) => void) => {
+  onAgentLaunched: (callback: (data: AgentPayload & { modelOverride?: { providerID: string; modelID: string }; variantOverride?: string; launchId?: string }) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, data: unknown) => callback(data as never)
     ipcRenderer.on('agent:launched', handler)
     return () => ipcRenderer.removeListener('agent:launched', handler)

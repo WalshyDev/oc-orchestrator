@@ -4,9 +4,13 @@ import globals from 'globals'
 
 export default [
   {
-    ignores: ['out/', 'node_modules/', '**/*.js'],
+    ignores: ['out/', 'dist/', 'node_modules/', '**/*.js'],
   },
   js.configs.recommended,
+  {
+    files: ['scripts/**/*.mjs'],
+    languageOptions: { globals: globals.node },
+  },
   {
     files: ['src/**/*.{ts,tsx}'],
     languageOptions: {

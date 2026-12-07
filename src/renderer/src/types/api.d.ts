@@ -1,6 +1,7 @@
 import type { ProjectSettings, WorktreeStrategy } from '../../../shared/project'
-import type { SessionListPage } from '../../../shared/session-browser'
+import type { SessionListEntry, SessionListPage } from '../../../shared/session-browser'
 import type { AgentFolder, FolderSnapshot } from '../../../shared/folders'
+import type { OpenCodeInstallation, OpenCodeMajor } from '../../../shared/opencode'
 
 export type { SessionListEntry } from '../../../shared/session-browser'
 export type { ProjectSettings, WorktreeStrategy }
@@ -25,7 +26,7 @@ export interface MessageAttachment {
 }
 
 export interface OrchestratorApi {
-  launchAgent: (options: { directory: string; prompt?: string; title?: string; model?: string; modelVariant?: string; attachments?: MessageAttachment[]; launchId?: string }) => Promise<IpcResult>
+  launchAgent: (options: { directory: string; prompt?: string; title?: string; model?: string; modelVariant?: string; runtimeMajor?: OpenCodeMajor; attachments?: MessageAttachment[]; launchId?: string }) => Promise<IpcResult>
   sendMessage: (agentId: string, text: string, agent?: string, attachments?: MessageAttachment[]) => Promise<IpcResult>
   respondToPermission: (agentId: string, permissionId: string, response: 'once' | 'always' | 'reject') => Promise<IpcResult>
   abortAgent: (agentId: string) => Promise<IpcResult>
@@ -48,19 +49,21 @@ export interface OrchestratorApi {
   listAgentConfigs: (agentId: string) => Promise<IpcResult>
   listTools: (agentId: string) => Promise<IpcResult>
   sendMessageWithModel: (agentId: string, text: string, providerID: string, modelID: string, attachments?: MessageAttachment[]) => Promise<IpcResult>
-  listSessions: (directory: string, limit?: number) => Promise<IpcResult<SessionListPage>>
-  getSessionFirstPrompt: (directory: string, sessionId: string) => Promise<IpcResult<string>>
-  listSessionsByProject: (projectDirectory: string) => Promise<IpcResult<ProjectSessionEntry[]>>
+  listSessions: (directory: string, limit?: number, runtimeMajor?: OpenCodeMajor) => Promise<IpcResult<SessionListPage>>
+  getSessionFirstPrompt: (directory: string, sessionId: string, runtimeMajor?: OpenCodeMajor) => Promise<IpcResult<string>>
+  listSessionsByProject: (projectDirectory: string, runtimeMajor?: OpenCodeMajor) => Promise<IpcResult<SessionListEntry[]>>
   importSession: (options: {
     sourceSessionId: string
     sourceDirectory: string
+    sourceRuntimeMajor?: OpenCodeMajor
     targetDirectory: string
+    runtimeMajor?: OpenCodeMajor
     title?: string
     model?: string
     modelVariant?: string
     launchId?: string
-  }) => Promise<IpcResult<{ id: string; runtimeId: string; sessionId: string; directory: string; projectName: string; branchName: string; isWorktree: boolean; workspaceName: string; prompt: string; title: string }>>
-  resumeAgent: (options: { directory: string; sessionId: string; title?: string }) => Promise<IpcResult>
+  }) => Promise<IpcResult<AgentLaunchedPayload>>
+  resumeAgent: (options: { directory: string; sessionId: string; title?: string; runtimeMajor?: OpenCodeMajor }) => Promise<IpcResult>
   listAgents: () => Promise<IpcResult<ListAgentsPayload>>
   isAgentsRestored: () => Promise<IpcResult<boolean>>
   updateAgentMeta: (agentId: string, meta: { displayName?: string; taskSummary?: string; persistedStatus?: string; labelIds?: string[]; prUrl?: string }) => Promise<IpcResult>
@@ -69,10 +72,11 @@ export interface OrchestratorApi {
   rejectQuestion: (agentId: string, requestId: string) => Promise<IpcResult>
   listQuestions: () => Promise<IpcResult<PendingQuestionsPayload>>
   listPermissions: () => Promise<IpcResult<PendingPermissionsPayload>>
+  listOpenCodeInstallations: () => Promise<IpcResult<OpenCodeInstallation[]>>
   listRuntimes: () => Promise<IpcResult>
   stopRuntime: (runtimeId: string) => Promise<IpcResult>
-  listAllProviders: (directory?: string) => Promise<IpcResult>
-  getSystemConfig: (directory?: string) => Promise<IpcResult>
+  listAllProviders: (directory?: string, runtimeMajor?: OpenCodeMajor) => Promise<IpcResult>
+  getSystemConfig: (directory?: string, runtimeMajor?: OpenCodeMajor) => Promise<IpcResult>
   listAllCommands: () => Promise<IpcResult>
   listAllAgentConfigs: () => Promise<IpcResult>
   selectDirectory: () => Promise<IpcResult<string>>
@@ -164,14 +168,6 @@ export interface WorktreeListEntry {
   branch: string
 }
 
-export interface ProjectSessionEntry {
-  id: string
-  title: string
-  directory: string
-  createdAt: number
-  updatedAt: number
-}
-
 export interface WorktreeStatus {
   dirty: boolean
   changedFiles: number
@@ -259,6 +255,7 @@ export interface CustomLabelPayload {
 export interface AgentLaunchedPayload {
   id: string
   runtimeId: string
+  runtimeMajor?: OpenCodeMajor
   sessionId: string
   directory: string
   projectName: string

@@ -11,6 +11,7 @@ import { SettingsModal, type SettingsTabId } from './components/SettingsModal'
 import { CommandPalette } from './components/CommandPalette'
 import { ModelPickerModal } from './components/ModelPickerModal'
 import { getForkedTitle } from '../../shared/project'
+import type { OpenCodeMajor } from '../../shared/opencode'
 import { McpModal } from './components/McpModal'
 import { WorkspaceView } from './components/WorkspaceView'
 import { formatModelName, useAgentStore, setViewedAgentId, type LiveAgent, type LiveMessage } from './hooks/useAgentStore'
@@ -367,6 +368,7 @@ export function App() {
 
       return {
         id: agent.id,
+        runtimeMajor: agent.runtimeMajor,
         sessionId: agent.sessionId,
         name: agent.name,
         projectId: agent.directory,
@@ -916,6 +918,8 @@ export function App() {
           if (shareData.url) {
             await window.api.openExternal(shareData.url)
           }
+        } else if (!shareResult.ok) {
+          window.alert(shareResult.error || 'Could not share this session.')
         }
         return true
       }
@@ -1244,6 +1248,7 @@ Then give me a brief summary of what the previous session was working on and whe
       const importResult = await window.api.importSession({
         sourceSessionId: importSession.sessionId,
         sourceDirectory: importSession.sourceDirectory,
+        sourceRuntimeMajor: importSession.sourceRuntimeMajor,
         targetDirectory: launchDirectory,
         title: title || undefined,
         model: model && model !== 'auto' ? model : undefined,
@@ -1423,8 +1428,8 @@ Then give me a brief summary of what the previous session was working on and whe
     }
   }, [store, quickLaunching])
 
-  const handleResumeSession = useCallback(async (directory: string, sessionId: string, title: string) => {
-    const result = await window.api.resumeAgent({ directory, sessionId, title })
+  const handleResumeSession = useCallback(async (directory: string, sessionId: string, title: string, runtimeMajor?: OpenCodeMajor) => {
+    const result = await window.api.resumeAgent({ directory, sessionId, title, runtimeMajor })
     if (!result?.ok) {
       throw new Error(result?.error ?? 'Failed to resume session')
     }

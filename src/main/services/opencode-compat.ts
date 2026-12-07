@@ -41,8 +41,9 @@ export function createCompatTransport(onError: (sessionID: string, error: unknow
   }
 }
 
-export async function readRuntimeHealth(serverUrl: string): Promise<string> {
+export async function readRuntimeHealth(serverUrl: string, headers?: HeadersInit): Promise<string> {
   const response = await fetch(`${serverUrl}/global/health`, {
+    headers,
     signal: AbortSignal.timeout(5_000)
   })
   if (!response.ok) {

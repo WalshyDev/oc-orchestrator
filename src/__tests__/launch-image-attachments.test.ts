@@ -102,6 +102,28 @@ async function renderModal() {
   return onLaunch
 }
 
+describe('OpenCode launch selection', () => {
+  it('offers version selection only for the import source', async () => {
+    window.api.listOpenCodeInstallations = vi.fn().mockResolvedValue({ ok: true, data: [
+      { major: 2, version: '2.4.5' }, { major: 1, version: '1.18.35' }
+    ] })
+    const onLaunch = await renderModal()
+    expect(document.querySelector('select')).toBeNull()
+    await clickButton('Import Session')
+    const label = Array.from(document.querySelectorAll('label')).find((element) => element.textContent === 'Source OpenCode version')!
+    const picker = label.control as HTMLSelectElement
+    expect(picker.value).toBe('1')
+    await act(async () => {
+      picker.value = '2'
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(window.api.listSessionsByProject).toHaveBeenLastCalledWith('/tmp/repo', 2)
+    await selectSession()
+    await clickButton('Fork & Launch')
+    expect(onLaunch.mock.calls[0][8]).toEqual(expect.objectContaining({ sessionId: 'source-a', sourceRuntimeMajor: 2 }))
+  })
+})
+
 describe('launch prompt screenshot attachments', () => {
   it.each(['', 'Check this screenshot'])('forwards import screenshots with prompt %j', async (prompt) => {
     const onLaunch = await renderModal()
@@ -198,7 +220,7 @@ describe('launch directory validation', () => {
     await settle(550)
     expect(window.api.validateDirectory).toHaveBeenCalledWith(home)
     expect(window.api.validateGitRepo).not.toHaveBeenCalled()
-    expect(window.api.listSessionsByProject).toHaveBeenCalledWith(home)
+    expect(window.api.listSessionsByProject).toHaveBeenCalledWith(home, undefined)
     expect(document.body.textContent).toContain('Use Current Directory')
     await selectSession()
     await clickButton('Fork & Launch')

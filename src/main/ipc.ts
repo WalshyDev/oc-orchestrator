@@ -12,6 +12,7 @@ import { getAppVersion } from './version'
 import { buildTerminalTabScript } from './terminal'
 import { folderManager } from './services/folder-manager'
 import type { FolderSnapshot } from '../shared/folders'
+import type { OpenCodeMajor } from '../shared/opencode'
 import { resolveEditorLaunch, type OpenInEditorOptions } from './editor'
 
 interface Attachment {
@@ -24,6 +25,7 @@ interface Attachment {
 function toAgentPayload(handle: AgentHandle): {
   id: string
   runtimeId: string
+  runtimeMajor?: OpenCodeMajor
   sessionId: string
   directory: string
   projectName: string
@@ -38,6 +40,7 @@ function toAgentPayload(handle: AgentHandle): {
   return {
     id: handle.id,
     runtimeId: handle.runtimeId,
+    runtimeMajor: handle.runtimeMajor,
     sessionId: handle.sessionId,
     directory: handle.directory,
     projectName: handle.projectName,
@@ -117,6 +120,7 @@ export function registerIpcHandlers(): void {
     title?: string
     model?: string
     modelVariant?: string
+    runtimeMajor?: OpenCodeMajor
     attachments?: Attachment[]
     launchId?: string
   }) => {
@@ -414,9 +418,9 @@ export function registerIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle('session:list', async (_event, directory: string, limit?: number) => {
+  ipcMain.handle('session:list', async (_event, directory: string, limit?: number, runtimeMajor?: OpenCodeMajor) => {
     try {
-      const sessions = await agentController.listSessions(directory, limit)
+      const sessions = await agentController.listSessions(directory, limit, runtimeMajor)
       return { ok: true, data: sessions }
     } catch (error) {
       logIpcError('session:list', error)
@@ -424,18 +428,18 @@ export function registerIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle('session:first-prompt', async (_event, directory: string, sessionId: string) => {
+  ipcMain.handle('session:first-prompt', async (_event, directory: string, sessionId: string, runtimeMajor?: OpenCodeMajor) => {
     try {
-      return { ok: true, data: await agentController.getSessionFirstPrompt(directory, sessionId) }
+      return { ok: true, data: await agentController.getSessionFirstPrompt(directory, sessionId, runtimeMajor) }
     } catch (error) {
       logIpcError('session:first-prompt', error)
       return { ok: false, error: String(error) }
     }
   })
 
-  ipcMain.handle('session:list-by-project', async (_event, projectDirectory: string) => {
+  ipcMain.handle('session:list-by-project', async (_event, projectDirectory: string, runtimeMajor?: OpenCodeMajor) => {
     try {
-      const sessions = await agentController.listSessionsByProject(projectDirectory)
+      const sessions = await agentController.listSessionsByProject(projectDirectory, runtimeMajor)
       return { ok: true, data: sessions }
     } catch (error) {
       logIpcError('session:list-by-project', error)
@@ -446,7 +450,9 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('session:import', async (_event, options: {
     sourceSessionId: string
     sourceDirectory: string
+    sourceRuntimeMajor?: OpenCodeMajor
     targetDirectory: string
+    runtimeMajor?: OpenCodeMajor
     title?: string
     model?: string
     modelVariant?: string
@@ -468,6 +474,7 @@ export function registerIpcHandlers(): void {
     directory: string
     sessionId: string
     title?: string
+    runtimeMajor?: OpenCodeMajor
   }) => {
     try {
       const handle = await agentController.resumeAgent(options)
@@ -492,6 +499,7 @@ export function registerIpcHandlers(): void {
       data: agents.map((agent) => ({
         id: agent.id,
         runtimeId: agent.runtimeId,
+        runtimeMajor: agent.runtimeMajor,
         sessionId: agent.sessionId,
         directory: agent.directory,
         projectName: agent.projectName,
@@ -533,6 +541,8 @@ export function registerIpcHandlers(): void {
 
   // ── Runtime Management ──
 
+  ipcMain.handle('runtime:installations', async () => ({ ok: true, data: await runtimeManager.installations() }))
+
   ipcMain.handle('runtime:list', async () => {
     const runtimes = runtimeManager.getAllRuntimes()
     return {
@@ -554,9 +564,9 @@ export function registerIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle('runtime:providers', async (_event, directory?: string) => {
+  ipcMain.handle('runtime:providers', async (_event, directory?: string, runtimeMajor?: OpenCodeMajor) => {
     try {
-      const data = await agentController.getProvidersFromAnyRuntime(directory)
+      const data = await agentController.getProvidersFromAnyRuntime(directory, runtimeMajor)
       return { ok: true, data }
     } catch (error) {
       logIpcError('runtime:providers', error)
@@ -584,9 +594,9 @@ export function registerIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle('runtime:config', async (_event, directory?: string) => {
+  ipcMain.handle('runtime:config', async (_event, directory?: string, runtimeMajor?: OpenCodeMajor) => {
     try {
-      const data = await agentController.getConfigFromAnyRuntime(directory)
+      const data = await agentController.getConfigFromAnyRuntime(directory, runtimeMajor)
       return { ok: true, data }
     } catch (error) {
       logIpcError('runtime:config', error)
