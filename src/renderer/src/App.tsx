@@ -1196,7 +1196,8 @@ Then give me a brief summary of what the previous session was working on and whe
     freshWorktreeConfig?: FreshWorktreeConfig,
     importSession?: ImportSessionConfig,
     labelIds?: string[],
-    prUrl?: string
+    prUrl?: string,
+    runtimeMajor?: OpenCodeMajor
   ) => {
     let launchDirectory = directory
     // Auto-selecting the new agent is only welcome if the user hasn't moved on
@@ -1250,6 +1251,7 @@ Then give me a brief summary of what the previous session was working on and whe
         sourceDirectory: importSession.sourceDirectory,
         sourceRuntimeMajor: importSession.sourceRuntimeMajor,
         targetDirectory: launchDirectory,
+        runtimeMajor,
         title: title || undefined,
         model: model && model !== 'auto' ? model : undefined,
         modelVariant: modelVariant || undefined,
@@ -1291,7 +1293,7 @@ Then give me a brief summary of what the previous session was working on and whe
     // If the prompt needs special handling, launch without it — the
     // runtime must exist before we can route commands or agent mentions.
     const launchPrompt = needsPostLaunchHandling ? undefined : (prompt || undefined)
-    const result = await store.launchAgent(launchDirectory, launchPrompt, title, model, modelVariant, attachments, launchId)
+    const result = await store.launchAgent(launchDirectory, launchPrompt, title, model, modelVariant, attachments, launchId, runtimeMajor)
 
     if (!result?.ok) {
       throw new Error(result?.error || 'Failed to launch agent')
@@ -1369,7 +1371,8 @@ Then give me a brief summary of what the previous session was working on and whe
     freshWorktreeConfig?: FreshWorktreeConfig,
     importSession?: ImportSessionConfig,
     labelIds?: string[],
-    prUrl?: string
+    prUrl?: string,
+    runtimeMajor?: OpenCodeMajor
   ) => {
     const launchId = store.beginLaunch({
       directory,
@@ -1381,7 +1384,7 @@ Then give me a brief summary of what the previous session was working on and whe
 
     void runLaunch(
       launchId, directory, prompt, title, model, modelVariant, worktreeStrategy,
-      attachments, freshWorktreeConfig, importSession, labelIds, prUrl
+      attachments, freshWorktreeConfig, importSession, labelIds, prUrl, runtimeMajor
     ).catch((error) => {
       console.error('[App] Launch failed:', error)
       store.failLaunch(launchId, error instanceof Error ? error.message : String(error))

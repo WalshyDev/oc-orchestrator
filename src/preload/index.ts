@@ -126,7 +126,7 @@ const api = {
   importSession: (options: ImportSessionOptions): Promise<IpcResult<AgentPayload>> =>
     ipcRenderer.invoke('session:import', options),
 
-  resumeAgent: (options: { directory: string; sessionId: string; title?: string; runtimeMajor?: OpenCodeMajor }): Promise<IpcResult> =>
+  resumeAgent: (options: { directory: string; sessionId: string; title?: string; runtimeMajor?: OpenCodeMajor; expectedAgentId?: string }): Promise<IpcResult> =>
     ipcRenderer.invoke('agent:resume', options),
 
   listAgents: (): Promise<IpcResult> =>
