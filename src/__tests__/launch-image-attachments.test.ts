@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LaunchModal } from '../renderer/src/components/LaunchModal'
 import { App } from '../renderer/src/App'
 import { createDemoApi } from '../renderer/src/demoApi'
+import { SETTINGS_STORAGE_KEY } from '../renderer/src/data/settings'
 
 vi.mock('../renderer/src/components/WorkspaceView', () => ({ WorkspaceView: () => null }))
 vi.mock('../renderer/src/components/DetailDrawer', () => ({
@@ -55,6 +56,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -62,8 +64,8 @@ async function settle(ms = 0) {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
 }
 
-async function clickButton(text: string) {
-  const button = Array.from(document.querySelectorAll('button')).find((element) => element.textContent?.trim() === text)
+async function clickButton(text: string, scope: ParentNode = document) {
+  const button = Array.from(scope.querySelectorAll('button')).find((element) => element.textContent?.trim() === text)
   expect(button, `button ${text}`).toBeDefined()
   await act(async () => button!.click())
 }
@@ -122,25 +124,56 @@ async function renderModal() {
   return onLaunch
 }
 
+function versionPicker(label: string): HTMLSelectElement {
+  const control = Array.from(document.querySelectorAll('label')).find((element) => element.textContent === label)?.control
+  if (!(control instanceof HTMLSelectElement)) throw new Error(`Missing version picker: ${label}`)
+  return control
+}
+
+async function selectVersion(picker: HTMLSelectElement, version: '1' | '2') {
+  await act(async () => {
+    picker.value = version
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
 describe('OpenCode launch selection', () => {
-  it('offers version selection only for the import source', async () => {
+  beforeEach(() => {
     window.api.listOpenCodeInstallations = vi.fn().mockResolvedValue({ ok: true, data: [
       { major: 2, version: '2.4.5' }, { major: 1, version: '1.18.35' }
     ] })
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ defaultRuntimeMajor: 2 }))
+  })
+
+  it('launches on the chosen version and leaves the default intact', async () => {
+    vi.useFakeTimers()
+    window.api.launchAgent = vi.fn().mockResolvedValue({ ok: true })
+    await act(async () => root.render(createElement(App)))
+    await clickButton('Launch Agent')
+    await act(async () => vi.runOnlyPendingTimersAsync())
+    const picker = versionPicker('OpenCode version')
+    expect(picker.value).toBe('2')
+    await selectVersion(picker, '1')
+    await clickButton('New Worktree (recommended)')
+    await clickButton('Use Current Directory')
+    const dialog = document.querySelector('[role="dialog"][aria-label="Launch Agent"]')
+    if (!dialog) throw new Error('Launch dialog did not open')
+    await clickButton('Launch Agent', dialog)
+    expect(window.api.launchAgent).toHaveBeenCalledWith(expect.objectContaining({ directory: '/tmp/repo', runtimeMajor: 1 }))
+    await clickButton('Launch Agent')
+    expect(versionPicker('OpenCode version').value).toBe('2')
+  })
+
+  it('selects the import source and target independently', async () => {
     const onLaunch = await renderModal()
-    expect(document.querySelector('select')).toBeNull()
     await clickButton('Import Session')
-    const label = Array.from(document.querySelectorAll('label')).find((element) => element.textContent === 'Source OpenCode version')!
-    const picker = label.control as HTMLSelectElement
-    expect(picker.value).toBe('1')
-    await act(async () => {
-      picker.value = '2'
-      picker.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    expect(window.api.listSessionsByProject).toHaveBeenLastCalledWith('/tmp/repo', 2)
+    await selectVersion(versionPicker('Source OpenCode version'), '1')
+    expect(versionPicker('Target OpenCode version').value).toBe('2')
+    expect(window.api.listSessionsByProject).toHaveBeenLastCalledWith('/tmp/repo', 1)
     await selectSession()
     await clickButton('Fork & Launch')
-    expect(onLaunch.mock.calls[0][8]).toEqual(expect.objectContaining({ sessionId: 'source-a', sourceRuntimeMajor: 2 }))
+    expect(onLaunch.mock.calls[0][8]).toEqual(expect.objectContaining({ sessionId: 'source-a', sourceRuntimeMajor: 1 }))
+    expect(onLaunch.mock.calls[0][11]).toBe(2)
   })
 })
 
@@ -211,7 +244,7 @@ describe('launch prompt screenshot attachments', () => {
     expect(onLaunch).toHaveBeenCalledWith(
       '/tmp/repo', prompt || undefined, 'Session A (fork)', expect.any(String), undefined,
       'new-worktree', [expect.objectContaining({ filename: 'Screenshot.png', mime: 'image/png' })],
-      undefined, expect.objectContaining({ sessionId: 'source-a' }), undefined, undefined
+      undefined, expect.objectContaining({ sessionId: 'source-a' }), undefined, undefined, undefined
     )
   })
 

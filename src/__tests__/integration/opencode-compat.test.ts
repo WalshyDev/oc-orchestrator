@@ -355,7 +355,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       id: sessionId, directory, title: 'Legacy history', runtimeMajor: 2, upgradeFromV1: true
     })
     expect(await agentController.getSessionFirstPrompt(directory, sessionId, 2)).toBe('compat-stream')
-    const resumed = await agentController.resumeAgent({ directory, sessionId, runtimeMajor: 2 })
+    const resumed = await agentController.resumeAgent({ directory, sessionId, runtimeMajor: 2, expectedAgentId: agentId })
     expect(resumed).toMatchObject({ id: agentId, sessionId, runtimeMajor: 2, taskSummary: 'Kept fleet summary' })
     const requestStart = requests.length
     await agentController.sendMessage(agentId, 'compat-resume')

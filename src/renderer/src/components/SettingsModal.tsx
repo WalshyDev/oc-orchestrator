@@ -190,7 +190,7 @@ export function SettingsModal({ onClose, initialTab = 'general', commands = [] }
                 value={settings.defaultRuntimeMajor}
                 onChange={(major) => updateSettings({ defaultRuntimeMajor: major })}
                 label="Default OpenCode version"
-                hint="New sessions use this version, including QuickStart. Existing sessions keep their version."
+                hint="New sessions use this version by default, including QuickStart. Existing sessions keep their version."
               />
 
               {/* Default Model */}

@@ -6,7 +6,7 @@ import { OpenCodeVersionSelect } from './OpenCodeVersionSelect'
 import { PortaledMenu } from './PortaledMenu'
 import { ProjectDirectoryOptions } from './ProjectDirectoryOptions'
 import { recordRecentDirectory, removeRecentDirectory, useRecentDirectories } from '../hooks/useRecentDirectories'
-import { useOpenCodeSelection } from '../hooks/useOpenCodeSelection'
+import { useOpenCodeInstallations, useOpenCodeSelection } from '../hooks/useOpenCodeSelection'
 import { matchesSessionSearch } from '../lib/session-browser'
 
 interface KnownDirectory {
@@ -65,7 +65,8 @@ export function SessionBrowser({
   knownDirectories
 }: SessionBrowserProps) {
   const [directory, setDirectory] = useState('')
-  const { installations, runtimeMajor, setRuntimeMajor } = useOpenCodeSelection()
+  const installations = useOpenCodeInstallations()
+  const { runtimeMajor, setRuntimeMajor } = useOpenCodeSelection(installations)
   const [sessions, setSessions] = useState<SessionListEntry[]>([])
   const [homeDirectory, setHomeDirectory] = useState('')
   const [sessionSearch, setSessionSearch] = useState('')

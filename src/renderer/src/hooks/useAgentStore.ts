@@ -4353,9 +4353,9 @@ export function useAgentStore(selectedAgentId: string | null = null) {
     handleAgentLaunched(payload)
   }, [])
 
-  const launchAgent = useCallback(async (directory: string, prompt?: string, title?: string, model?: string, modelVariant?: string, attachments?: MessageAttachment[], launchId?: string) => {
+  const launchAgent = useCallback(async (directory: string, prompt?: string, title?: string, model?: string, modelVariant?: string, attachments?: MessageAttachment[], launchId?: string, runtimeMajor?: OpenCodeMajor) => {
     if (!window.api) return
-    const result = await window.api.launchAgent({ directory, prompt, title, model, modelVariant, attachments, launchId })
+    const result = await window.api.launchAgent({ directory, prompt, title, model, modelVariant, attachments, launchId, runtimeMajor })
     if (!result.ok) {
       console.error('Failed to launch agent:', result.error)
     } else if (result.data) {

@@ -63,7 +63,7 @@ export interface OrchestratorApi {
     modelVariant?: string
     launchId?: string
   }) => Promise<IpcResult<AgentLaunchedPayload> & { retryable?: boolean }>
-  resumeAgent: (options: { directory: string; sessionId: string; title?: string; runtimeMajor?: OpenCodeMajor }) => Promise<IpcResult>
+  resumeAgent: (options: { directory: string; sessionId: string; title?: string; runtimeMajor?: OpenCodeMajor; expectedAgentId?: string }) => Promise<IpcResult>
   listAgents: () => Promise<IpcResult<ListAgentsPayload>>
   isAgentsRestored: () => Promise<IpcResult<boolean>>
   updateAgentMeta: (agentId: string, meta: { displayName?: string; taskSummary?: string; persistedStatus?: string; labelIds?: string[]; prUrl?: string }) => Promise<IpcResult>

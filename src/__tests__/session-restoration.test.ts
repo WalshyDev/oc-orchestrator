@@ -44,6 +44,10 @@ describe('session restoration', () => {
     const options = { directory: '/Users/example', sessionId: 'ses_quick', title: 'QuickStart-random' }
     const original = await controller.resumeAgent(options)
     controller.removeAgent(original.id)
+    mocks.ensureRuntime.mockClear()
+    const staleUpgrade = { ...options, runtimeMajor: 2 as const, expectedAgentId: original.id }
+    await expect(controller.resumeAgent(staleUpgrade)).rejects.toThrow('session is no longer attached')
+    expect(mocks.ensureRuntime).not.toHaveBeenCalled()
     mocks.list.mockResolvedValue({ data: [{ id: options.sessionId, title: options.title, directory: options.directory,
       time: { created: 100, updated: 200 } }] })
     const page = await controller.listSessions(options.directory)
@@ -51,6 +55,9 @@ describe('session restoration', () => {
       directory: options.directory, createdAt: 100, updatedAt: 200 }] })
 
     const restored = await controller.resumeAgent(options)
+    mocks.ensureRuntime.mockClear()
+    await expect(controller.resumeAgent(staleUpgrade)).rejects.toThrow('session is no longer attached')
+    expect(mocks.ensureRuntime).not.toHaveBeenCalled()
     expect(restored.sessionId).toBe('ses_quick')
     expect(restored.directory).toBe('/Users/example')
     expect(controller.getAllAgents()).toEqual([restored])

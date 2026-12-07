@@ -1772,11 +1772,15 @@ class AgentController {
     sessionId: string
     title?: string
     runtimeMajor?: OpenCodeMajor
+    expectedAgentId?: string
   }): Promise<AgentHandle> {
-    const { directory, sessionId, title } = options
+    const { directory, sessionId, title, expectedAgentId } = options
 
     const findExisting = () => this.getAllAgents().find((agent) => agent.sessionId === sessionId)
     const tracked = findExisting()
+    if (expectedAgentId !== undefined && tracked?.id !== expectedAgentId) {
+      throw new Error('This session is no longer attached to the agent.')
+    }
     const runtime = await this.ensureBridgeForDirectory(directory, options.runtimeMajor ?? (tracked ? tracked.runtimeMajor ?? 1 : undefined))
     const session = runtime.major === 2 ? await this.getReleasedSession(runtime, sessionId) : undefined
     const existing = findExisting()
