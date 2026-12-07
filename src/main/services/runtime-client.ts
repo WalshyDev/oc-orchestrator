@@ -45,7 +45,7 @@ export interface RuntimeMessageInfo {
 
 export type RuntimeToolPart = Omit<ToolPart, 'state'> & {
   state: { input: Record<string, unknown>; metadata?: Record<string, unknown> } & (
-    | { status: 'pending' | 'running'; raw?: string }
+    | { status: 'pending' | 'running'; raw?: string; output?: string }
     | { status: 'completed'; output: string; title?: string }
     | { status: 'error'; error: string }
   )

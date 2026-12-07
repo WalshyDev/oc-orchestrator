@@ -4,6 +4,9 @@ import type {
 } from '@opencode/client'
 import type { RuntimeEvent, RuntimeMessage, RuntimeModel, RuntimePart, RuntimeSession, RuntimeToolPart } from './runtime-client'
 
+const SHELL_POLL_INTERVAL_MS = 1_000
+const SHELL_OUTPUT_LIMIT = 16_384
+
 export function v2Model(model: ModelRef): RuntimeModel {
   return { providerID: model.providerID, modelID: model.id, variant: model.variant }
 }
@@ -123,6 +126,55 @@ function messageEvents(message: RuntimeMessage | undefined): RuntimeEvent[] {
   return [event('message.updated', { info: message.info }), ...message.parts.map(partEvent)]
 }
 
+async function* withShellPolls(stream: AsyncIterable<OpenCodeEvent>, hasShells: () => boolean) {
+  const iterator = stream[Symbol.asyncIterator]()
+  let wake: (() => void) | undefined
+  let next: { result: IteratorResult<OpenCodeEvent> } | { error: unknown } | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let pollDue = false
+  const readNext = () => {
+    void iterator.next().then(
+      (result) => { next = { result }; wake?.() },
+      (error) => { next = { error }; wake?.() }
+    )
+  }
+  try {
+    readNext()
+    while (true) {
+      if (hasShells()) {
+        timer ??= setTimeout(() => {
+          pollDue = true
+          wake?.()
+        }, SHELL_POLL_INTERVAL_MS)
+      } else if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+        pollDue = false
+      }
+
+      if (!next && !pollDue) {
+        await new Promise<void>((resolve) => { wake = resolve })
+        wake = undefined
+      }
+      if (next && 'error' in next) throw next.error
+      if (next?.result.done) return
+      if (pollDue) {
+        timer = undefined
+        pollDue = false
+        yield null
+      } else if (next) {
+        const { value } = next.result
+        next = undefined
+        yield value
+        readNext()
+      }
+    }
+  } finally {
+    clearTimeout(timer)
+    await iterator.return?.()
+  }
+}
+
 export async function* v2Events(
   client: OpenCodeClient,
   stream: AsyncIterable<OpenCodeEvent>,
@@ -130,6 +182,16 @@ export async function* v2Events(
   signal?: AbortSignal
 ): AsyncGenerator<RuntimeEvent> {
   const tools = new Map<string, RuntimeToolPart>()
+  const shells = new Map<string, { id: string; cursor: number; pollFailed?: boolean }>()
+  const forgetTool = (key: string) => {
+    tools.delete(key)
+    shells.delete(key)
+  }
+  const forgetSessionTools = (sessionID: string) => {
+    for (const [key, part] of tools) {
+      if (part.sessionID === sessionID) forgetTool(key)
+    }
+  }
   const readMessage = async (sessionID: string, messageID: string) => {
     try {
       const timeout = AbortSignal.timeout(10_000)
@@ -141,7 +203,39 @@ export async function* v2Events(
     }
   }
 
-  for await (const item of stream) {
+  for await (const item of withShellPolls(stream, () => shells.size > 0 && !signal?.aborted)) {
+    if (item === null) {
+      // Shell progress carries an ID. The output endpoint provides the new text
+      const timeout = AbortSignal.timeout(SHELL_POLL_INTERVAL_MS)
+      const pollSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+      const updates = await Promise.all([...shells].map(async ([key, shell]) => {
+        const part = tools.get(key)
+        if (part?.state.status !== 'running') return
+        try {
+          const { data } = await client.shell.output({
+            id: shell.id, location: { directory }, cursor: shell.cursor, limit: SHELL_OUTPUT_LIMIT
+          }, { signal: pollSignal })
+          shell.pollFailed = false
+          shell.cursor = data.cursor
+          if (!data.output) return
+          const previous = data.truncated ? '' : part.state.output ?? ''
+          const output = (previous + data.output).slice(-SHELL_OUTPUT_LIMIT)
+          const updated = { ...part, state: { ...part.state, output } }
+          tools.set(key, updated)
+          return partEvent(updated)
+        } catch (error) {
+          // A finished shell may disappear before its tool result arrives
+          if (error && typeof error === 'object' && '_tag' in error && error._tag === 'ShellNotFoundError') {
+            shells.delete(key)
+          } else if (!signal?.aborted && !shell.pollFailed) {
+            shell.pollFailed = true
+            console.warn('[OpenCode 2] Could not read shell output', { shellID: shell.id, sessionID: part.sessionID, error })
+          }
+        }
+      }))
+      for (const update of updates) if (update) yield update
+      continue
+    }
     if (item.location && item.location.directory !== directory) continue
     switch (item.type) {
       case 'session.created':
@@ -151,9 +245,7 @@ export async function* v2Events(
         yield event('session.updated', { info: { id: item.data.sessionID, title: item.data.title } })
         break
       case 'session.deleted':
-        for (const [key, part] of tools) {
-          if (part.sessionID === item.data.sessionID) tools.delete(key)
-        }
+        forgetSessionTools(item.data.sessionID)
         yield event(item.type, { info: { id: item.data.sessionID } })
         break
       case 'session.idle':
@@ -168,6 +260,7 @@ export async function* v2Events(
         break
       case 'session.execution.succeeded':
       case 'session.execution.interrupted':
+        forgetSessionTools(item.data.sessionID)
         yield event('session.idle', { sessionID: item.data.sessionID })
         break
       case 'session.retry.scheduled':
@@ -176,6 +269,7 @@ export async function* v2Events(
         } })
         break
       case 'session.execution.failed':
+        forgetSessionTools(item.data.sessionID)
         yield event('session.error', { sessionID: item.data.sessionID, error: v2Error(item.data.error) })
         yield event('session.idle', { sessionID: item.data.sessionID })
         break
@@ -220,7 +314,7 @@ export async function* v2Events(
         const { sessionID, assistantMessageID, id } = item.data
         const key = partKey(assistantMessageID, 'tool', id)
         let part = tools.get(key)
-        if (!part && item.type === 'session.tool.progress') break
+        if (!part && item.type === 'session.tool.progress' && typeof item.data.metadata.shellID !== 'string') break
         if (!part) {
           const message = await readMessage(sessionID, assistantMessageID)
           part = message?.parts.find((candidate): candidate is RuntimeToolPart => candidate.type === 'tool' && candidate.callID === id)
@@ -241,15 +335,22 @@ export async function* v2Events(
             part = { ...part, state: { status: 'error', input, error: item.data.error.message, metadata: item.data.metadata ?? metadata } }
             break
         }
-        if (item.type === 'session.tool.success' || item.type === 'session.tool.failed') tools.delete(key)
-        else tools.set(key, part)
+        if (item.type === 'session.tool.success' || item.type === 'session.tool.failed') {
+          forgetTool(key)
+        } else {
+          tools.set(key, part)
+          const shellID = part.state.metadata?.shellID
+          if (part.tool === 'shell' && part.state.status === 'running' && typeof shellID === 'string' && shells.get(key)?.id !== shellID) {
+            shells.set(key, { id: shellID, cursor: 0 })
+          }
+        }
         yield partEvent(part)
         break
       }
       case 'session.step.ended':
       case 'session.step.failed':
         for (const [key, part] of tools) {
-          if (part.messageID === item.data.assistantMessageID) tools.delete(key)
+          if (part.messageID === item.data.assistantMessageID) forgetTool(key)
         }
         yield* messageEvents(await readMessage(item.data.sessionID, item.data.assistantMessageID))
         break

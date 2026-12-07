@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useRef, memo } from 'react'
 import { Wrench, CaretDown, CaretRight, MagnifyingGlass } from '@phosphor-icons/react'
 import { SubagentProgress } from './SubagentProgress'
-import type { ChildTranscriptEntry } from '../lib/subagent-progress'
+import type { ChildTranscriptEntry, DisplayToolState } from '../lib/subagent-progress'
 import { ToolCallHeader } from './ToolCallHeader'
 import type { OutputVerbosity } from '../data/settings'
 import { useMostRecentExpansion } from '../hooks/useMostRecentExpansion'
@@ -9,7 +9,7 @@ import { useMostRecentExpansion } from '../hooks/useMostRecentExpansion'
 export interface ToolCall {
   id: string
   name: string
-  state: 'running' | 'completed' | 'failed'
+  state: DisplayToolState
   input?: string
   output?: string
   model?: string

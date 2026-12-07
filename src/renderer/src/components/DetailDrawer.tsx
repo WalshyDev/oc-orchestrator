@@ -2243,12 +2243,14 @@ export const MessageBubble = memo(function MessageBubble({
 )
 
 const toolStateStyles: Record<string, string> = {
+  pending: 'text-kumo-subtle',
   failed: 'text-kumo-danger',
   completed: 'text-kumo-success',
   running: 'text-kumo-link'
 }
 
 const toolActivityIndicators = {
+  pending: { Icon: CircleNotch, label: 'Preparing' },
   running: { Icon: CircleNotch, label: 'Running' },
   completed: { Icon: Check, label: 'Completed' },
   failed: { Icon: Warning, label: 'Failed' }
@@ -2271,6 +2273,7 @@ function summarizeToolInput(name: string, input: string | undefined): string | u
     const parsed = JSON.parse(input)
     switch (name.toLowerCase()) {
       case 'bash':
+      case 'shell':
         return parsed.command ? `$ ${parsed.command}` : undefined
 
       case 'read': {

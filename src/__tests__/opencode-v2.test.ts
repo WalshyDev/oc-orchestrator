@@ -80,4 +80,60 @@ describe('OpenCode 2 tool events', () => {
       tool: 'read', state: { status: 'error', input: { path: 'missing' }, error: 'not found' }
     } } })
   })
+
+  it('displays shell output before completion and stops reading once the shell is gone', async () => {
+    const directory = process.cwd()
+    const { raw } = createReleasedOpenCode('http://localhost', directory, 'test')
+    const data = { sessionID: 'session', assistantMessageID: 'assistant', id: 'call' }
+    const base = { id: 'event', created: 1, durable: { aggregateID: 'session', seq: 1, version: 1 as const } }
+    const finished = Promise.withResolvers<void>()
+    const shellOutput = vi.spyOn(raw.shell, 'output')
+      .mockResolvedValueOnce({ location: { directory }, data: { output: 'first line\n', cursor: 11, size: 11, truncated: false } })
+      .mockResolvedValueOnce({ location: { directory }, data: { output: 'second line\n', cursor: 23, size: 23, truncated: false } })
+      .mockRejectedValueOnce({ _tag: 'ShellNotFoundError' })
+    const source: AsyncIterable<OpenCodeEvent> = { async *[Symbol.asyncIterator]() {
+      yield { ...base, type: 'session.tool.input.started', data: { ...data, name: 'shell' } }
+      yield { ...base, type: 'session.tool.called', data: { ...data, input: { command: 'shell command' }, executed: true } }
+      yield { ...base, type: 'session.tool.progress', data: { ...data, metadata: { shellID: 'shell-1' } } }
+      await finished.promise
+      yield { ...base, durable: { ...base.durable, version: 2 }, type: 'session.tool.success', data: {
+        ...data, content: [{ type: 'text', text: 'first line\nsecond line\nfinal line\n' }], executed: true
+      } }
+      await new Promise((resolve) => setTimeout(resolve, 5_000))
+    } }
+    const events = v2Events(raw, source, directory)
+    vi.useFakeTimers()
+    try {
+      for (let index = 0; index < 3; index++) await events.next()
+      const first = events.next()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(shellOutput).toHaveBeenCalledTimes(1)
+      expect((await first).value).toMatchObject({ type: 'message.part.updated', properties: { part: {
+        tool: 'shell', state: { status: 'running', output: 'first line\n', input: { command: 'shell command' } }
+      } } })
+
+      const second = events.next()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(shellOutput).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'shell-1', cursor: 11 }), expect.anything())
+      expect((await second).value).toMatchObject({ properties: { part: { state: { output: 'first line\nsecond line\n' } } } })
+
+      const terminal = events.next()
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(shellOutput).toHaveBeenCalledTimes(3)
+      finished.resolve()
+      expect((await terminal).value).toMatchObject({ properties: { part: { state: {
+        status: 'completed', output: 'first line\nsecond line\nfinal line\n'
+      } } } })
+      const end = events.next()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect((await end).done).toBe(true)
+      expect(shellOutput).toHaveBeenCalledTimes(3)
+    } finally {
+      finished.resolve()
+      const returned = events.return()
+      await vi.runAllTimersAsync()
+      await returned
+      vi.useRealTimers()
+    }
+  })
 })
