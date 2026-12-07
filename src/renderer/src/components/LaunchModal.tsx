@@ -9,7 +9,7 @@ import { PortaledMenu } from './PortaledMenu'
 import { ProjectDirectoryOptions } from './ProjectDirectoryOptions'
 import { recordRecentDirectory, removeRecentDirectory, useRecentDirectories } from '../hooks/useRecentDirectories'
 import { getVariantOptionsForModel, useModelOptions } from '../hooks/useModelOptions'
-import { useOpenCodeSelection } from '../hooks/useOpenCodeSelection'
+import { useOpenCodeInstallations, useOpenCodeSelection } from '../hooks/useOpenCodeSelection'
 import { buildLaunchPrompt, parseLaunchPrUrl } from '../lib/launch-pr-input'
 import { useImageAttachments } from '../hooks/useImageAttachments'
 import { loadSettings } from '../data/settings'
@@ -102,7 +102,7 @@ interface KnownDirectory {
 
 interface LaunchModalProps {
   onClose: () => void
-  onLaunch: (directory: string, prompt?: string, title?: string, model?: string, modelVariant?: string, worktreeStrategy?: string, attachments?: MessageAttachment[], freshWorktreeConfig?: FreshWorktreeConfig, importSession?: ImportSessionConfig, labelIds?: string[], prUrl?: string) => void
+  onLaunch: (directory: string, prompt?: string, title?: string, model?: string, modelVariant?: string, worktreeStrategy?: string, attachments?: MessageAttachment[], freshWorktreeConfig?: FreshWorktreeConfig, importSession?: ImportSessionConfig, labelIds?: string[], prUrl?: string, runtimeMajor?: OpenCodeMajor) => void
   onSelectDirectory: () => Promise<string | null>
   onValidateDirectory?: (dir: string) => Promise<boolean>
   knownDirectories?: KnownDirectory[]
@@ -137,8 +137,10 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
   const [validating, setValidating] = useState(false)
   const [validatedDirectory, setValidatedDirectory] = useState('')
   const modelDirectory = validatedDirectory === directory.trim() ? validatedDirectory : undefined
-  const { installations, runtimeMajor: sourceRuntimeMajor, setRuntimeMajor: setSourceRuntimeMajor } = useOpenCodeSelection()
-  const { options: modelOptions, loading: modelsLoading, providerData, configModel } = useModelOptions(undefined, modelDirectory)
+  const installations = useOpenCodeInstallations()
+  const { runtimeMajor, setRuntimeMajor } = useOpenCodeSelection(installations)
+  const { runtimeMajor: sourceRuntimeMajor, setRuntimeMajor: setSourceRuntimeMajor } = useOpenCodeSelection(installations)
+  const { options: modelOptions, loading: modelsLoading, providerData, configModel } = useModelOptions(undefined, modelDirectory, modelDirectory ? runtimeMajor : undefined)
   const [worktreeRoot, setWorktreeRoot] = useState('')
   const [savedProjects, setSavedProjects] = useState<Project[]>([])
   const [projectsReady, setProjectsReady] = useState(false)
@@ -168,12 +170,13 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
 
   const trimmedPrompt = prompt.trim().toLowerCase()
 
+  const selectedModel = providerData && !modelOptions.some((option) => option.value === model) ? 'auto' : model
+  const unverifiedEffort = !providerData || (selectedModel === 'auto' && !configModel) ? modelVariant : undefined
   const effortOptions = useMemo(
-    () => getVariantOptionsForModel(model, providerData, configModel, modelVariant),
-    [model, modelVariant, providerData, configModel]
+    () => getVariantOptionsForModel(selectedModel, providerData, configModel, unverifiedEffort),
+    [selectedModel, providerData, configModel, unverifiedEffort]
   )
-
-  const selectedEffort = modelVariant
+  const selectedEffort = selectedModel === model && effortOptions.some((option) => option.value === modelVariant) ? modelVariant : 'auto'
 
   // Only suggest commands while the user is still typing a single-token command
   // (no space or newline yet). Once they add a space, they've committed to that
@@ -550,7 +553,7 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
       const effectiveLabels = labelIds.length > 0 ? labelIds : undefined
 
       const effectiveModelVariant = selectedEffort === 'auto' ? undefined : selectedEffort
-      onLaunch(directory, effectivePrompt, effectiveTitle, model, effectiveModelVariant, worktreeStrategy, effectiveAttachments, freshConfig, importConfig, effectiveLabels, activeTab === 'new' ? prUrl : undefined)
+      onLaunch(directory, effectivePrompt, effectiveTitle, selectedModel, effectiveModelVariant, worktreeStrategy, effectiveAttachments, freshConfig, importConfig, effectiveLabels, activeTab === 'new' ? prUrl : undefined, runtimeMajor)
       recordRecentDirectory(directory)
       void persistProjectSettings(directory.trim(), false)
 
@@ -592,6 +595,9 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Launch Agent"
         className="w-[560px] max-h-[85vh] bg-kumo-elevated border border-kumo-line rounded-xl shadow-2xl flex flex-col"
         onClick={(event) => event.stopPropagation()}
       >
@@ -790,6 +796,15 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
             }} />
           )}
 
+          <OpenCodeVersionSelect
+            installations={installations}
+            value={runtimeMajor}
+            onChange={setRuntimeMajor}
+            disabled={launching}
+            label={activeTab === 'import' ? 'Target OpenCode version' : undefined}
+            hint="Applies to this launch."
+          />
+
           {/* ── New Agent Tab ── */}
           {activeTab === 'new' && (
             <>
@@ -798,7 +813,8 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
                 <label className="text-xs font-medium text-kumo-subtle uppercase tracking-wide">Model</label>
                 <div className="relative">
                   <ModelSelectField
-                    value={model}
+                    value={selectedModel}
+                    disabled={modelsLoading}
                     onChange={(value) => { setModel(value); setModelVariant('auto') }}
                     options={modelOptions}
                     searchable
@@ -1090,7 +1106,8 @@ export function LaunchModal({ onClose, onLaunch, onSelectDirectory, onValidateDi
                         </label>
                         <div className="relative">
                           <ModelSelectField
-                            value={model}
+                            value={selectedModel}
+                            disabled={modelsLoading}
                             onChange={(value) => { setModel(value); setModelVariant('auto') }}
                             options={modelOptions}
                             searchable

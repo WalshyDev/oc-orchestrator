@@ -17,10 +17,9 @@ export function useOpenCodeInstallations() {
   return installations
 }
 
-export function useOpenCodeSelection() {
-  const installations = useOpenCodeInstallations()
+export function useOpenCodeSelection(installations: OpenCodeInstallation[]) {
   const [selected, setRuntimeMajor] = useState<OpenCodeMajor>()
   const preferred = selected ?? loadSettings().defaultRuntimeMajor
   const runtimeMajor = (installations.find(({ major }) => major === preferred) ?? installations[0])?.major
-  return { installations, runtimeMajor, setRuntimeMajor }
+  return { runtimeMajor, setRuntimeMajor }
 }

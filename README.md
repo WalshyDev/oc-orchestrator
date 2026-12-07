@@ -36,7 +36,7 @@ Requires [OpenCode](https://github.com/anomalyco/opencode) 1 or 2.
 
 ### OpenCode versions
 
-OCO checks the versions reported by `opencode` and `opencode2`. Set `OPENCODE_PATH` or `OPENCODE_V2_PATH` to use a specific executable. OCO also looks for `opencode-v2` if it reports a 2.x version. When both versions are installed, **Default OpenCode version** in General Settings selects the version for new sessions. It starts on OpenCode 1. If only one version is installed, OCO uses that version for new sessions. Each agent keeps its version across restarts, and agents can use both versions in the same directory.
+OCO checks the versions reported by `opencode` and `opencode2`. Set `OPENCODE_PATH` or `OPENCODE_V2_PATH` to use a specific executable. OCO also looks for `opencode-v2` if it reports a 2.x version. When both versions are installed, **Default OpenCode version** in General Settings selects the version for new sessions. It starts on OpenCode 1. Choose **OpenCode version** in **Launch Agent** to override it for that launch. If only one version is installed, OCO uses that version for new sessions. Each agent keeps its version across restarts, and agents can use both versions in the same directory.
 
 OCO checks message persistence on the OpenCode 1 API without calling a model. If the runtime drops message parts, OCO installs the `oco_message_part_compat_v1` SQLite trigger, restarts the runtime with event journaling enabled, and keeps prompt requests open in the background. This also applies to preview builds that use the OpenCode 1 API.
 
@@ -60,7 +60,7 @@ Select **Restore** to bring the original conversation back into the fleet.
 First prompt previews stop after 50 message pages or 15 seconds. If a preview
 can't load, the browser reports that prompt search is incomplete for that session.
 
-To move a tracked OpenCode 1 session to OpenCode 2, select OpenCode 2 in the browser and choose **Switch to OpenCode 2** on the migrated session. The switch keeps the session ID, migrated history, and fleet row. Let the OpenCode 1 session finish first and release any external lease. OCO checks the OpenCode 1 session even if its server has stopped. If either copy has changed since the snapshot, keep using the OpenCode 1 row.
+To move a tracked OpenCode 1 session to OpenCode 2, open the agent's **Config** tab and choose **Switch to OpenCode 2**. You can also select OpenCode 2 in the browser and choose **Switch to OpenCode 2** on the migrated session. The switch keeps the session ID, migrated history, and fleet row. Let the OpenCode 1 session finish first and release any external lease. OCO checks the OpenCode 1 session even if its server has stopped. If either copy has changed since the snapshot, keep using the OpenCode 1 row.
 
 OCO lists sessions through the OpenCode server. The session and its directory must
 still exist. Removing a worktree session can also remove its worktree, so this

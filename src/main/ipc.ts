@@ -475,6 +475,7 @@ export function registerIpcHandlers(): void {
     sessionId: string
     title?: string
     runtimeMajor?: OpenCodeMajor
+    expectedAgentId?: string
   }) => {
     try {
       const handle = await agentController.resumeAgent(options)
