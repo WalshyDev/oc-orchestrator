@@ -141,7 +141,7 @@ export function App() {
   const [agentConfigs, setAgentConfigs] = useState<Array<{ name: string; description?: string }>>([])
   const [showModelPicker, setShowModelPicker] = useState(false)
   const [modelPickerAgentId, setModelPickerAgentId] = useState<string | null>(null)
-  const [showMcpModal, setShowMcpModal] = useState(false)
+  const [mcpAgentId, setMcpAgentId] = useState<string | null>(null)
   // When set, the full-window Workspace (code review) view is open for this agent.
   // Taking over the whole viewport, it reuses the selected agent's send-message path
   // so highlight-to-ask questions flow through the normal chat pipeline.
@@ -957,7 +957,7 @@ export function App() {
       }
 
       case 'mcp': {
-        setShowMcpModal(true)
+        setMcpAgentId(agentId)
         return true
       }
 
@@ -1899,10 +1899,11 @@ Then give me a brief summary of what the previous session was working on and whe
         />
       )}
 
-      {showMcpModal && selectedAgentId && (
+      {mcpAgentId && (
         <McpModal
-          agentId={selectedAgentId}
-          onClose={() => setShowMcpModal(false)}
+          key={mcpAgentId}
+          agentId={mcpAgentId}
+          onClose={() => setMcpAgentId(null)}
         />
       )}
 

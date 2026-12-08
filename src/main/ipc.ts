@@ -1,4 +1,4 @@
-import { ipcMain, dialog, shell, BrowserWindow } from 'electron'
+import { ipcMain, dialog, shell, BrowserWindow, type WebContents } from 'electron'
 import { execFile } from 'child_process'
 import os from 'os'
 import { agentController, LaunchRetryableError, type AgentHandle } from './services/agent-controller'
@@ -313,7 +313,7 @@ export function registerIpcHandlers(): void {
       return { ok: true, data: status }
     } catch (error) {
       logIpcError('agent:mcp-status', error)
-      return { ok: false, error: String(error) }
+      return { ok: false, error: error instanceof Error ? error.message : 'Could not load MCP servers.' }
     }
   })
 
@@ -323,7 +323,7 @@ export function registerIpcHandlers(): void {
       return { ok: true, data: result }
     } catch (error) {
       logIpcError('agent:mcp-connect', error)
-      return { ok: false, error: String(error) }
+      return { ok: false, error: error instanceof Error ? error.message : `Could not connect ${name}.` }
     }
   })
 
@@ -333,8 +333,51 @@ export function registerIpcHandlers(): void {
       return { ok: true, data: result }
     } catch (error) {
       logIpcError('agent:mcp-disconnect', error)
-      return { ok: false, error: String(error) }
+      return { ok: false, error: error instanceof Error ? error.message : `Could not disconnect ${name}.` }
     }
+  })
+
+  const mcpSignIns = new WeakMap<WebContents, { controller: AbortController; finished: Promise<unknown> }>()
+  ipcMain.handle('agent:mcp-sign-in', ({ sender }, agentId: string, name: string) => {
+    const previous = mcpSignIns.get(sender)
+    if (previous && !previous.controller.signal.aborted) {
+      return { ok: false, error: 'An MCP sign-in is already in progress.' }
+    }
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    sender.once('destroyed', cancel)
+    // The previous attempt may still be releasing a fixed OAuth callback port.
+    const finished = Promise.resolve(previous?.finished).then(async () => {
+      try {
+        controller.signal.throwIfAborted()
+        await agentController.signInMcp(agentId, name, controller.signal, async (url) => {
+          const parsed = URL.parse(url)
+          if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) {
+            throw new Error('OpenCode returned an invalid sign-in link.')
+          }
+          await shell.openExternal(parsed.href).catch(() => {
+            throw new Error('Could not open the browser for MCP sign-in.')
+          })
+        })
+        return { ok: true }
+      } catch (error) {
+        if (!controller.signal.aborted) logIpcError('agent:mcp-sign-in', undefined, { agentId, name })
+        const message = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+          ? error.message
+          : `Could not sign in to ${name}.`
+        return { ok: false, error: message }
+      } finally {
+        sender.removeListener('destroyed', cancel)
+        if (mcpSignIns.get(sender)?.controller === controller) mcpSignIns.delete(sender)
+      }
+    })
+    mcpSignIns.set(sender, { controller, finished })
+    return finished
+  })
+
+  ipcMain.handle('agent:mcp-cancel-sign-in', ({ sender }) => {
+    mcpSignIns.get(sender)?.controller.abort()
+    return { ok: true }
   })
 
   ipcMain.handle('agent:compact', async (_event, agentId: string) => {

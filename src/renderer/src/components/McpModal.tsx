@@ -1,10 +1,11 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { X, CircleNotch, Plug, PlugsConnected, Warning, Lock } from '@phosphor-icons/react'
 
 interface McpServerInfo {
   name: string
-  status: 'connected' | 'disabled' | 'failed' | 'needs_auth' | 'needs_client_registration'
+  status: 'connected' | 'pending' | 'disabled' | 'failed' | 'needs_auth' | 'needs_client_registration'
   error?: string
+  canSignIn?: boolean
 }
 
 interface McpModalProps {
@@ -14,62 +15,101 @@ interface McpModalProps {
 
 const STATUS_CONFIG: Record<McpServerInfo['status'], { label: string; color: string; icon: typeof Plug }> = {
   connected: { label: 'Connected', color: 'text-kumo-success', icon: PlugsConnected },
+  pending: { label: 'Connecting', color: 'text-kumo-subtle', icon: Plug },
   disabled: { label: 'Disabled', color: 'text-kumo-subtle', icon: Plug },
   failed: { label: 'Failed', color: 'text-kumo-danger', icon: Warning },
   needs_auth: { label: 'Needs Auth', color: 'text-amber-400', icon: Lock },
   needs_client_registration: { label: 'Needs Registration', color: 'text-amber-400', icon: Lock }
 }
 
+function isMcpStatus(value: unknown): value is Omit<McpServerInfo, 'name'> {
+  return value !== null && typeof value === 'object'
+    && 'status' in value && typeof value.status === 'string'
+    && Object.prototype.hasOwnProperty.call(STATUS_CONFIG, value.status)
+    && (!('error' in value) || value.error === undefined || typeof value.error === 'string')
+    && (!('canSignIn' in value) || value.canSignIn === undefined || typeof value.canSignIn === 'boolean')
+}
+
 export function McpModal({ agentId, onClose }: McpModalProps) {
   const [servers, setServers] = useState<McpServerInfo[]>([])
   const [loading, setLoading] = useState(true)
-  const [toggling, setToggling] = useState<Set<string>>(new Set())
+  const [error, setError] = useState<string | null>(null)
+  const [toggling, setToggling] = useState<string | null>(null)
+  const signIn = useRef<AbortController | null>(null)
 
-  const fetchStatus = useCallback(async () => {
+  const fetchStatus = useCallback(async (signal?: AbortSignal, { background = false } = {}) => {
+    if (!background) {
+      setLoading(true)
+      setError(null)
+    }
     try {
       const result = await window.api.getMcpStatus(agentId)
-      if (result.ok && result.data) {
-        const statuses = result.data as Record<string, { status: string; error?: string }>
-        const serverList: McpServerInfo[] = Object.entries(statuses)
-          .map(([name, info]) => ({
-            name,
-            status: info.status as McpServerInfo['status'],
-            error: info.error
-          }))
-          .sort((left, right) => left.name.localeCompare(right.name))
-
-        setServers(serverList)
+      if (signal?.aborted) return
+      if (!result.ok || !result.data || typeof result.data !== 'object' || Array.isArray(result.data)) {
+        throw new Error(result.error ?? 'Could not load MCP servers.')
       }
+      const serverList = Object.entries(result.data)
+        .map(([name, info]) => {
+          if (!isMcpStatus(info)) throw new Error(`OpenCode returned invalid status for ${name}.`)
+          return { ...info, name }
+        })
+        .sort((left, right) => left.name.localeCompare(right.name))
+
+      setServers(serverList)
     } catch (error) {
-      console.error('Failed to fetch MCP status:', error)
+      if (!signal?.aborted) setError(error instanceof Error ? error.message : String(error))
     } finally {
-      setLoading(false)
+      if (!background && !signal?.aborted) setLoading(false)
     }
   }, [agentId])
 
   useEffect(() => {
-    void fetchStatus()
+    const controller = new AbortController()
+    void fetchStatus(controller.signal)
+    return () => {
+      controller.abort()
+      if (signIn.current) {
+        signIn.current.abort()
+        signIn.current = null
+        void window.api.cancelMcpSignIn().catch(() => {})
+      }
+    }
   }, [fetchStatus])
 
-  const handleToggle = async (serverName: string, currentStatus: McpServerInfo['status']): Promise<void> => {
-    setToggling((prev) => new Set(prev).add(serverName))
+  useEffect(() => {
+    if (error || toggling || !servers.some((server) => server.status === 'pending')) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => void fetchStatus(controller.signal, { background: true }), 1_000)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [servers, error, toggling, fetchStatus])
+
+  const handleToggle = async (server: McpServerInfo): Promise<void> => {
+    const controller = server.canSignIn ? new AbortController() : null
+    signIn.current = controller
+    setToggling(server.name)
 
     try {
-      if (currentStatus === 'connected') {
-        await window.api.disconnectMcp(agentId, serverName)
+      let result
+      if (controller) {
+        result = await window.api.signInMcp(agentId, server.name)
+      } else if (server.status === 'connected') {
+        result = await window.api.disconnectMcp(agentId, server.name)
       } else {
-        await window.api.connectMcp(agentId, serverName)
+        result = await window.api.connectMcp(agentId, server.name)
       }
-      // Re-fetch status after toggle
-      await fetchStatus()
+      if (controller?.signal.aborted) return
+      if (!result.ok) throw new Error(result.error ?? `Could not update ${server.name}.`)
+      await fetchStatus(controller?.signal)
     } catch (error) {
-      console.error(`Failed to toggle MCP server ${serverName}:`, error)
+      if (!controller?.signal.aborted) setError(error instanceof Error ? error.message : String(error))
     } finally {
-      setToggling((prev) => {
-        const next = new Set(prev)
-        next.delete(serverName)
-        return next
-      })
+      if (!controller?.signal.aborted) {
+        signIn.current = null
+        setToggling(null)
+      }
     }
   }
 
@@ -83,9 +123,11 @@ export function McpModal({ agentId, onClose }: McpModalProps) {
         <div className="flex items-center justify-between px-5 py-4 border-b border-kumo-line">
           <div>
             <h2 className="text-base font-semibold text-kumo-strong">MCP Servers</h2>
-            <p className="text-[11px] text-kumo-subtle mt-0.5">
-              {servers.filter((server) => server.status === 'connected').length} of {servers.length} connected
-            </p>
+            {!loading && !error && (
+              <p className="text-[11px] text-kumo-subtle mt-0.5">
+                {servers.filter((server) => server.status === 'connected').length} of {servers.length} connected
+              </p>
+            )}
           </div>
           <button
             onClick={onClose}
@@ -102,6 +144,17 @@ export function McpModal({ agentId, onClose }: McpModalProps) {
               <CircleNotch size={16} className="animate-spin" />
               Loading MCP servers...
             </div>
+          ) : error ? (
+            <div className="flex flex-col items-center justify-center py-8 gap-2 text-sm">
+              <p role="alert" className="text-center text-kumo-danger break-words max-w-full">{error}</p>
+              <button
+                type="button"
+                onClick={() => void fetchStatus()}
+                className="px-3 py-1.5 text-xs font-medium text-kumo-subtle border border-kumo-line rounded-md hover:bg-kumo-fill"
+              >
+                Retry
+              </button>
+            </div>
           ) : servers.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-8 gap-2 text-kumo-subtle text-sm">
               <Plug size={24} />
@@ -113,8 +166,9 @@ export function McpModal({ agentId, onClose }: McpModalProps) {
               {servers.map((server) => {
                 const config = STATUS_CONFIG[server.status]
                 const StatusIcon = config.icon
-                const isToggling = toggling.has(server.name)
+                const isToggling = toggling === server.name
                 const isConnected = server.status === 'connected'
+                const action = isConnected ? 'Disconnect' : server.canSignIn ? 'Sign in' : 'Connect'
 
                 return (
                   <div
@@ -137,8 +191,8 @@ export function McpModal({ agentId, onClose }: McpModalProps) {
                     </div>
 
                     <button
-                      onClick={() => void handleToggle(server.name, server.status)}
-                      disabled={isToggling}
+                      onClick={() => void handleToggle(server)}
+                      disabled={toggling !== null}
                       className={`shrink-0 px-3 py-1.5 text-[11px] font-medium rounded-md border transition-colors ${
                         isToggling
                           ? 'border-kumo-line text-kumo-subtle cursor-wait'
@@ -148,12 +202,11 @@ export function McpModal({ agentId, onClose }: McpModalProps) {
                       }`}
                     >
                       {isToggling ? (
-                        <CircleNotch size={12} className="animate-spin" />
-                      ) : isConnected ? (
-                        'Disconnect'
-                      ) : (
-                        'Connect'
-                      )}
+                        <span role="status" className="flex items-center gap-1.5">
+                          <CircleNotch size={12} className="animate-spin" />
+                          {server.canSignIn && 'Signing in…'}
+                        </span>
+                      ) : action}
                     </button>
                   </div>
                 )
