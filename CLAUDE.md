@@ -64,7 +64,7 @@ Use `OPENCODE_PATH=/path/to/opencode2` and omit `OPENCODE_V2_PATH` to exercise t
 - **SessionBrowser** — find and restore sessions outside the fleet, including QuickStart, with first prompt previews and search
 - **CommandPalette** — quick access to all actions via `Cmd+K`
 - **ModelPickerModal** — per-agent model switching with provider selection
-- **McpModal** — view, connect, and disconnect MCP servers per agent
+- **McpModal** — view, connect, and disconnect MCP servers per agent, with OAuth sign-in and cancellation on OpenCode 2
 - **SettingsModal** — app settings and notification preferences, including the default OpenCode version for new sessions
 - **LabelDropdown** — workflow label picker (In Review, Blocked, Done, Draft)
 - **PrBadge** — editable PR link display with external open

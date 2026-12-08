@@ -1,11 +1,13 @@
 import { OpenCode, type ModelRef, type OpenCodeClient } from '@opencode/client'
 import { realpathSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { RuntimeClient, RuntimeMessage, RuntimeRequestOptions, RuntimeSession } from './runtime-client'
+import type { RuntimeClient, RuntimeMcpSignInOptions, RuntimeMessage, RuntimeRequestOptions, RuntimeSession } from './runtime-client'
 import { v2Events, v2Message, v2Permission, v2Question, v2Session } from './opencode-v2-events'
 
 type Prompt = Parameters<RuntimeClient['session']['prompt']>[0]
 const PAGE_SIZE = 100
+const MCP_OAUTH_REQUEST_TIMEOUT_MS = 60_000
+const MCP_OAUTH_POLL_INTERVAL_MS = 1_000
 
 export function v2Authorization(password: string): string {
   return `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`
@@ -47,6 +49,65 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
     return form
   }
   const wait = (sessionID: string, options?: RuntimeRequestOptions) => raw.experimental.session.wait({ sessionID }, options)
+
+  async function signInMcp(
+    input: { name: string; directory: string },
+    { signal, openBrowser, keepAlive }: RuntimeMcpSignInOptions
+  ): Promise<void> {
+    const scope = { location: location(input) }
+    const requestOptions = () => ({ signal: AbortSignal.any([signal, AbortSignal.timeout(MCP_OAUTH_REQUEST_TIMEOUT_MS)]) })
+    const findServer = async (options: RuntimeRequestOptions) =>
+      (await raw.mcp.list(scope, options)).data.find((server) => server.name === input.name)
+
+    const options = requestOptions()
+    const server = await findServer(options)
+    if (server?.status.status === 'connected') return
+    if (!server?.integrationID) throw new Error(`${input.name} does not support OAuth sign-in.`)
+    const integration = { ...scope, integrationID: server.integrationID }
+    const { data } = await raw.integration.get(integration, options)
+    const method = data.methods.find((method) => method.type === 'oauth')
+    if (!method) throw new Error(`${input.name} does not support OAuth sign-in.`)
+
+    signal.throwIfAborted()
+    // Wait for the attempt ID so closing the modal can cancel it on the server.
+    const { data: attempt } = await raw.integration.oauth.connect(
+      { ...integration, methodID: method.id },
+      { signal: AbortSignal.timeout(MCP_OAUTH_REQUEST_TIMEOUT_MS) }
+    )
+    const attemptRef = { ...integration, attemptID: attempt.attemptID }
+    try {
+      if (attempt.mode !== 'auto') throw new Error(`${input.name} requires signing in through OpenCode's /mcps.`)
+      signal.throwIfAborted()
+      await openBrowser(attempt.url)
+      while (true) {
+        keepAlive()
+        const { data: status } = await raw.integration.oauth.status(attemptRef, requestOptions())
+        if (status.status === 'complete') break
+        if (status.status === 'failed') throw new Error(status.message)
+        if (status.status === 'expired' || Date.now() >= attempt.time.expires) {
+          throw new Error(`Sign-in for ${input.name} expired. Try again.`)
+        }
+        await delay(MCP_OAUTH_POLL_INTERVAL_MS, undefined, { signal })
+      }
+    } finally {
+      await raw.integration.oauth.cancel(attemptRef, { signal: AbortSignal.timeout(5_000) }).catch(() => {
+        console.warn('[OpenCode 2] Could not cancel MCP sign-in:', input.name)
+      })
+    }
+
+    const reconnectDeadline = AbortSignal.timeout(MCP_OAUTH_REQUEST_TIMEOUT_MS)
+    const reconnect = { signal: AbortSignal.any([signal, reconnectDeadline]) }
+    try {
+      while (true) {
+        keepAlive()
+        const updated = await findServer(reconnect)
+        if (updated?.status.status !== 'pending' && updated?.status.status !== 'needs_auth') return
+        await delay(MCP_OAUTH_POLL_INTERVAL_MS, undefined, reconnect)
+      }
+    } catch (error) {
+      if (!reconnectDeadline.aborted || signal.aborted) throw error
+    }
+  }
 
   async function selectModel(sessionID: string, model: Prompt['model'], variant: string | undefined, options?: RuntimeRequestOptions) {
     if (!model && !variant) return
@@ -241,9 +302,11 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
     },
     mcp: {
       status: async (input, options) => ({ data: Object.fromEntries((await raw.mcp.list({ location: location(input) }, options)).data
-        .map(({ name, status }) => [name, status.status === 'pending' ? { status: 'needs_auth' } : status])) }),
+        .map(({ name, status, integrationID }) => [name, status.status === 'needs_auth' && integrationID
+          ? { ...status, canSignIn: true } : status])) }),
       connect: async (input, options) => ({ data: await raw.experimental.mcp.connect({ server: input.name, location: location(input) }, options) }),
-      disconnect: async (input, options) => ({ data: await raw.experimental.mcp.disconnect({ server: input.name, location: location(input) }, options) })
+      disconnect: async (input, options) => ({ data: await raw.experimental.mcp.disconnect({ server: input.name, location: location(input) }, options) }),
+      signIn: signInMcp
     },
     instance: { dispose: async (_input, options) => ({ data: await raw.location.reload(options) }) },
     project: { list: async (_input, options) => ({ data: await raw.project.list(undefined, options) }) },

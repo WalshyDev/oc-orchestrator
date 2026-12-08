@@ -1120,6 +1120,19 @@ class AgentController {
     return this.requestMcp(agentId, (mcp, directory, options) => mcp.disconnect({ name, directory }, options))
   }
 
+  async signInMcp(agentId: string, name: string, signal: AbortSignal, openBrowser: (url: string) => Promise<void>): Promise<void> {
+    const handle = this.agents.get(agentId)
+    if (!handle) throw new Error(`Agent ${agentId} not found`)
+
+    const runtime = await this.ensureRuntimeForAgent(handle)
+    signal.throwIfAborted()
+    const { signIn } = runtime.client.mcp
+    if (!signIn) throw new Error('MCP sign-in in OCO requires OpenCode 2.')
+    const keepAlive = () => runtimeManager.touchRuntimeActivity(runtime.id)
+    keepAlive()
+    await signIn({ name, directory: handle.directory }, { signal, openBrowser, keepAlive })
+  }
+
   private async requestMcp(
     agentId: string,
     request: (mcp: RuntimeClient['mcp'], directory: string, options: RuntimeRequestOptions) => Promise<{ data?: unknown }>

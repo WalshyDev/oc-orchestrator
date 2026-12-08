@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { OpenCodeEvent, SessionMessageInfo } from '@opencode/client'
+import type { IntegrationAttempt, OpenCodeEvent, SessionMessageInfo } from '@opencode/client'
 import { createReleasedOpenCode } from '../main/services/opencode-v2'
 import { v2Events } from '../main/services/opencode-v2-events'
 
@@ -44,6 +44,86 @@ it('returns the whole transcript in chronological order when history spans pages
 
   const result = await client.session.messages({ sessionID: 'session' })
   expect(result.data?.map((message) => message.info.id)).toEqual([previous.id, prompt.id, ...recent.map(({ id }) => id)])
+})
+
+describe('OpenCode 2 MCP sign-in', () => {
+  function setup() {
+    const location = { directory: process.cwd() }
+    const { client, raw } = createReleasedOpenCode('http://localhost', location.directory, 'test')
+    const { signIn } = client.mcp
+    if (!signIn) throw new Error('OpenCode 2 MCP sign-in is unavailable.')
+    const integrationID = 'server-integration'
+    const now = Date.now()
+    const attempt: IntegrationAttempt = {
+      attemptID: 'attempt', url: 'https://example.com/authorize', mode: 'auto',
+      instructions: 'Approve in your browser.', time: { created: now, expires: now + 60_000 }
+    }
+    const list = vi.spyOn(raw.mcp, 'list').mockResolvedValue({ location, data: [
+      { name: 'wiki', status: { status: 'needs_auth', error: 'Unauthorized' }, integrationID },
+      { name: 'starting', status: { status: 'pending' }, integrationID: 'starting-integration' },
+      { name: 'disabled', status: { status: 'disabled' } }
+    ] })
+    vi.spyOn(raw.integration, 'get').mockResolvedValue({ location, data: {
+      id: integrationID, name: 'wiki', connections: [],
+      methods: [{ type: 'oauth', id: 'oauth-method', label: 'Sign in' }]
+    } })
+    const connect = vi.spyOn(raw.integration.oauth, 'connect').mockResolvedValue({ location, data: attempt })
+    const status = vi.spyOn(raw.integration.oauth, 'status')
+    const cancel = vi.spyOn(raw.integration.oauth, 'cancel').mockResolvedValue(undefined)
+    return { client, signIn, location, integrationID, attempt, list, connect, status, cancel }
+  }
+
+  it('uses the selected server integration and keeps pending connections distinct from missing auth', async () => {
+    const { client, signIn, location, integrationID, attempt, list, connect, status, cancel } = setup()
+    expect((await client.mcp.status({ directory: location.directory })).data).toEqual({
+      wiki: { status: 'needs_auth', canSignIn: true, error: 'Unauthorized' },
+      starting: { status: 'pending' },
+      disabled: { status: 'disabled' }
+    })
+    status.mockResolvedValue({ location, data: { status: 'complete', time: attempt.time } })
+    const openBrowser = vi.fn(async () => {
+      list.mockResolvedValue({ location, data: [{ name: 'wiki', status: { status: 'connected' }, integrationID }] })
+    })
+    await signIn({ name: 'wiki', ...location }, {
+      signal: new AbortController().signal, openBrowser, keepAlive: vi.fn()
+    })
+    expect(connect).toHaveBeenCalledWith({ location, integrationID, methodID: 'oauth-method' }, expect.anything())
+    expect(openBrowser).toHaveBeenCalledExactlyOnceWith(attempt.url)
+    expect(cancel).toHaveBeenCalledWith({ location, integrationID, attemptID: attempt.attemptID }, expect.anything())
+  })
+
+  it.each([
+    ['rejected', 'Authorization rejected'],
+    ['cancelled', 'aborted'],
+    ['cancelled during setup', 'aborted'],
+    ['blocked by the browser', 'Browser unavailable'],
+    ['expired', 'expired']
+  ])('cleans up when sign-in is %s', async (outcome, expected) => {
+    const { signIn, location, attempt, connect, status, cancel } = setup()
+    const controller = new AbortController()
+    if (outcome === 'cancelled during setup') {
+      connect.mockImplementation(async (_input, options) => {
+        controller.abort()
+        options?.signal?.throwIfAborted()
+        return { location, data: attempt }
+      })
+    }
+    status.mockImplementation(async (_input, options) => {
+      options?.signal?.throwIfAborted()
+      const { time } = attempt
+      if (outcome === 'expired') return { location, data: { status: 'expired', time } }
+      return { location, data: { status: 'failed', message: 'Authorization rejected', time } }
+    })
+    const openBrowser = vi.fn(async () => {
+      if (outcome === 'cancelled') controller.abort()
+      if (outcome === 'blocked by the browser') throw new Error('Browser unavailable')
+    })
+    await expect(signIn({ name: 'wiki', ...location }, {
+      signal: controller.signal, openBrowser, keepAlive: vi.fn()
+    })).rejects.toThrow(expected)
+    if (outcome === 'cancelled during setup') expect(openBrowser).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('OpenCode 2 tool events', () => {

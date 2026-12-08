@@ -99,6 +99,12 @@ const api = {
   disconnectMcp: (agentId: string, name: string): Promise<IpcResult> =>
     ipcRenderer.invoke('agent:mcp-disconnect', agentId, name),
 
+  signInMcp: (agentId: string, name: string): Promise<IpcResult> =>
+    ipcRenderer.invoke('agent:mcp-sign-in', agentId, name),
+
+  cancelMcpSignIn: (): Promise<IpcResult> =>
+    ipcRenderer.invoke('agent:mcp-cancel-sign-in'),
+
   compactSession: (agentId: string): Promise<IpcResult> =>
     ipcRenderer.invoke('agent:compact', agentId),
 

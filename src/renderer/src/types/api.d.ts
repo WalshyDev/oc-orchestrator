@@ -44,6 +44,8 @@ export interface OrchestratorApi {
   getMcpStatus: (agentId: string) => Promise<IpcResult>
   connectMcp: (agentId: string, name: string) => Promise<IpcResult>
   disconnectMcp: (agentId: string, name: string) => Promise<IpcResult>
+  signInMcp: (agentId: string, name: string) => Promise<IpcResult>
+  cancelMcpSignIn: () => Promise<IpcResult>
   compactSession: (agentId: string) => Promise<IpcResult>
   shareSession: (agentId: string) => Promise<IpcResult>
   listAgentConfigs: (agentId: string) => Promise<IpcResult>

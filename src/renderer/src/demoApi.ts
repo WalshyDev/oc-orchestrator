@@ -345,6 +345,8 @@ export function createDemoApi(): OrchestratorApi {
     getMcpStatus: () => ok({}),
     connectMcp: noop,
     disconnectMcp: noop,
+    signInMcp: noop,
+    cancelMcpSignIn: noop,
     compactSession: noop,
     shareSession: noop,
     listAgentConfigs: () => ok([]),
