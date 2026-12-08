@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   configUpdate: vi.fn(),
   configProviders: vi.fn(),
   configGet: vi.fn(),
+  mcpStatus: vi.fn(),
   touchRuntimeActivity: vi.fn(),
   sendToRenderer: vi.fn(),
   setPreference: vi.fn(),
@@ -119,6 +120,7 @@ const runtime = {
       providers: mocks.configProviders,
       get: mocks.configGet,
     },
+    mcp: { status: mocks.mcpStatus },
   },
 }
 
@@ -979,6 +981,24 @@ describe('AgentController.executeCommand', () => {
     await vi.advanceTimersByTimeAsync(0)
     await agentController.sendMessage('agent-1', 'Real user prompt')
     expect(mocks.sessionPromptAsync).toHaveBeenCalledOnce()
+  })
+
+  it('times out an unresponsive MCP status request and can load status on retry', async () => {
+    vi.useFakeTimers()
+    const statuses = { 'google-workspace': { status: 'connected' } }
+    mocks.mcpStatus.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce({ data: statuses })
+
+    const onError = vi.fn()
+    const pending = agentController.getMcpStatus('agent-1').catch(onError)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onError).toHaveBeenCalledWith(new Error('OpenCode timed out while waiting for an MCP response.'))
+    expect(mocks.mcpStatus).toHaveBeenNthCalledWith(1, { directory: '/tmp/project' }, {
+      signal: expect.objectContaining({ aborted: true }),
+      throwOnError: true
+    })
+    await pending
+
+    await expect(agentController.getMcpStatus('agent-1')).resolves.toEqual(statuses)
   })
 
   it.each([

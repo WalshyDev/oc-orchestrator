@@ -342,7 +342,7 @@ export function createDemoApi(): OrchestratorApi {
     getConfig: (agentId: string) => ok({ model: DEMO_MODELS[agentId] || 'claude-sonnet-4-6' }),
     updateConfig: noop,
     getProviders: () => ok({}),
-    getMcpStatus: () => ok({ servers: [] }),
+    getMcpStatus: () => ok({}),
     connectMcp: noop,
     disconnectMcp: noop,
     compactSession: noop,
