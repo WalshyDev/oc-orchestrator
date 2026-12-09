@@ -55,9 +55,13 @@ it('shows background output in the transcript while the parent can send another 
   const api = createDemoApi()
   const startup = Promise.withResolvers<Awaited<ReturnType<typeof api.getStatuses>>>()
   const getStatuses = vi.fn<typeof api.getStatuses>().mockResolvedValue(initial).mockReturnValueOnce(startup.promise)
-  const getBackgroundShellOutput = vi.fn<typeof api.getBackgroundShellOutput>().mockResolvedValue({
+  const liveOutput = {
     ok: true, data: { output: 'Running the tests\n', cursor: 18, size: 18, truncated: false }
-  })
+  }
+  const firstShellRead = Promise.withResolvers<Awaited<ReturnType<typeof api.getBackgroundShellOutput>>>()
+  const getBackgroundShellOutput = vi.fn<typeof api.getBackgroundShellOutput>()
+    .mockResolvedValue(liveOutput)
+    .mockReturnValueOnce(firstShellRead.promise)
   const previousApi = window.api
   window.api = {
     ...api,
@@ -66,10 +70,16 @@ it('shows background output in the transcript while the parent can send another 
     listAllProviders: async () => ({ ok: true, data: { providers: [] } }),
     getStatuses,
     getBackgroundShellOutput,
-    getMessages: async () => ({ ok: true, data: [assistantMessage(agent.sessionId, [
-      completedTool('shell', { shellID: shell.shellID }, { command: shell.command }),
-      completedTool('subagent', { sessionID: childId })
-    ])] }),
+    getMessages: async () => ({ ok: true, data: [
+      assistantMessage(agent.sessionId, [
+        completedTool('shell', { shellID: shell.shellID }, { command: shell.command }),
+        completedTool('subagent', { sessionID: childId })
+      ]),
+      {
+        info: { id: 'later-reply', sessionID: agent.sessionId, role: 'assistant', time: { created: 3, completed: 4 } },
+        parts: [{ id: 'later-text', type: 'text', text: 'The tests are still running.' }]
+      }
+    ] }),
     getChildSessions: async () => ({ ok: true, data: {
       complete: true,
       sessions: [{
@@ -96,6 +106,7 @@ it('shows background output in the transcript while the parent can send another 
   const commits = vi.fn()
   const row = () => [...host.querySelectorAll('tr')].find((item) => item.textContent?.includes(agent.title))
   const transcript = () => host.querySelector('[data-transcript-scroll]')
+  const backgroundActivity = () => transcript()?.querySelector('[data-background-activity]')
   const status = (title: string) => transcript()?.querySelector(`[role="status"][title="${title}"]`)
   const shellSummary = 'shell · $ npm test'
   const scriptSummary = 'subagent · execute · Nested Code Mode script'
@@ -141,10 +152,22 @@ it('shows background output in the transcript while the parent can send another 
     expect(host.querySelector('[title="Send message"]')).not.toBeNull()
     expect(host.querySelector('[title="Stop agent"]')).toBeNull()
     expect(transcript()?.textContent).not.toContain('Agent is thinking')
+    expect(transcript()?.textContent).toContain('The tests are still running.')
+    expect(backgroundActivity()).not.toBeNull()
+    expect(backgroundActivity()?.previousElementSibling?.textContent).toContain('The tests are still running.')
+    expect(backgroundActivity()?.textContent).toContain('Running')
+    const shellActivity = [...(backgroundActivity()?.querySelectorAll('button') ?? [])].find((button) =>
+      button.textContent?.includes(shell.command)
+    )
+    if (!shellActivity) throw new Error('Missing running background shell')
     expect(getBackgroundShellOutput).not.toHaveBeenCalled()
-    await openCard(shellSummary)
+    await act(async () => shellActivity.click())
     expect(getBackgroundShellOutput).toHaveBeenCalledWith(agent.id, shell.shellID, 0)
-    expect(transcript()?.textContent).toContain('Running the tests')
+    expect(backgroundActivity()?.textContent).toContain('Waiting for output')
+    await act(async () => firstShellRead.resolve(liveOutput))
+    expect(backgroundActivity()?.textContent).toContain('Running the tests')
+    await act(async () => shellActivity.click())
+    await openCard(shellSummary)
 
     const stale = Promise.withResolvers<Awaited<ReturnType<typeof getStatuses>>>()
     getStatuses.mockReturnValueOnce(stale.promise)
@@ -152,6 +175,7 @@ it('shows background output in the transcript while the parent can send another 
     expect(getStatuses).toHaveBeenLastCalledWith(agent.runtimeId)
     await publishJob({ ...shell, status: 'completed' })
     expect(row()?.textContent).toContain('Running')
+    expect(backgroundActivity()?.textContent).not.toContain(shell.command)
     await act(async () => stale.resolve(initial))
     await act(async () => {
       const info = { id: 'result', sessionID: agent.sessionId, role: 'user', synthetic: true, time: { created: 5 } }
@@ -179,6 +203,7 @@ it('shows background output in the transcript while the parent can send another 
     await publishJob({ ...video, status: 'cancelled' })
     expect(transcript()?.textContent).not.toContain(video.path)
     expect(row()?.textContent).toContain('Idle')
+    expect(backgroundActivity()).toBeNull()
   } finally {
     await act(async () => root.unmount())
     host.remove()

@@ -652,6 +652,7 @@ export function App() {
         input: part.toolInput,
         output: part.text,
         summary: part.toolTitle,
+        runningInBackground: backgroundRunning && state === 'running',
         backgroundShell: part.backgroundShell,
         model: msg.modelId ? formatModelName(msg.modelId) : undefined,
         providerID: msg.providerID,
