@@ -76,14 +76,65 @@ describe('OpenCode 2 at the standard database path', () => {
     const data = join(root, 'opencode')
     mkdirSync(data)
     return {
-      env: { XDG_DATA_HOME: root, OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB: '1' },
+      env: { XDG_DATA_HOME: root } as NodeJS.ProcessEnv,
       canonical: join(data, 'opencode.db'),
-      legacy: join(data, 'opencode-v1.db')
+      legacy: join(data, 'opencode-v1.db'),
+      split: join(data, 'opencode-v2.db')
     }
   }
 
-  it('requires a prepared V2 database and leaves an unmigrated database untouched', async () => {
+  it('reserves opencode.db for V2 on a fresh setup with both versions', async () => {
+    const { env, canonical, legacy } = fixture()
+    const v1Only = { ...env }
+    await configureOpenCodeDatabase(v1Only, 1, false)
+    expect(v1Only.OPENCODE_DB).toBeUndefined()
+
+    new DatabaseSync(canonical).close()
+    const v1 = { ...env }
+    const v2 = { ...env }
+    await Promise.all([configureOpenCodeDatabase(v1, 1), configureOpenCodeDatabase(v2, 2)])
+    expect(v1.OPENCODE_DB).toBe(legacy)
+    expect(v2.OPENCODE_DB).toBe(canonical)
+  })
+
+  it('keeps the split layout when the standard path still holds V1 history', async () => {
+    const { env, canonical, split } = fixture()
+    const db = new DatabaseSync(canonical)
+    db.exec('CREATE TABLE session (id TEXT); INSERT INTO session VALUES (\'legacy\')')
+    db.close()
+    new DatabaseSync(split).close()
+
+    const v1 = { ...env }
+    const v2 = { ...env }
+    await configureOpenCodeDatabase(v1, 1)
+    await configureOpenCodeDatabase(v2, 2)
+    expect(v1.OPENCODE_DB).toBeUndefined()
+    expect(v2.OPENCODE_DB).toBe(split)
+  })
+
+  it('keeps the split V2 history when both V2 databases exist', async () => {
+    const { env, canonical, legacy, split } = fixture()
+    const db = new DatabaseSync(canonical)
+    db.exec('CREATE TABLE session_v2 (id TEXT); CREATE TABLE session_message (id TEXT)')
+    db.close()
+
+    const v1 = { ...env }
+    await configureOpenCodeDatabase(v1, 1)
+    expect(v1.OPENCODE_DB).toBe(legacy)
+    const v2 = { ...env }
+    await configureOpenCodeDatabase(v2, 2)
+    expect(v2.OPENCODE_DB).toBe(canonical)
+
+    new DatabaseSync(split).close()
+    new DatabaseSync(legacy).close()
+    const splitV2 = { ...env }
+    await configureOpenCodeDatabase(splitV2, 2)
+    expect(splitV2.OPENCODE_DB).toBe(split)
+  })
+
+  it('requires a prepared V2 database when the standard path is forced', async () => {
     const { env, canonical } = fixture()
+    env.OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB = '1'
     await expect(configureOpenCodeDatabase(env, 2)).rejects.toThrow('Place your migrated OpenCode 2 database')
     expect(existsSync(canonical)).toBe(false)
 
@@ -104,6 +155,7 @@ describe('OpenCode 2 at the standard database path', () => {
 
   it('refuses to start V1 if its separate database is missing or aliases opencode.db', async () => {
     const { env, canonical, legacy } = fixture()
+    env.OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB = '1'
     new DatabaseSync(canonical).close()
     await expect(configureOpenCodeDatabase(env, 1)).rejects.toThrow('separate OpenCode 1 database')
     linkSync(canonical, legacy)

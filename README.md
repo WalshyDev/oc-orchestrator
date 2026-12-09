@@ -40,19 +40,19 @@ OCO checks the versions reported by `opencode` and `opencode2`. Set `OPENCODE_PA
 
 OCO checks message persistence on the OpenCode 1 API without calling a model. If the runtime drops message parts, OCO installs the `oco_message_part_compat_v1` SQLite trigger, restarts the runtime with event journaling enabled, and keeps prompt requests open in the background. This also applies to preview builds that use the OpenCode 1 API.
 
-By default, OpenCode 2 uses `opencode-v2.db`. If its database doesn't exist, OCO takes a snapshot of the OpenCode 1 database, including committed changes in the SQLite write ahead log, and lets OpenCode 2 migrate it. The original database stays in use by OpenCode 1. Later OpenCode 1 turns and sessions don't sync into an existing OpenCode 2 database. Sign in to OAuth backed MCP servers again in OpenCode 2 if they report that they need authentication.
+On a fresh setup, OCO uses `opencode.db` for OpenCode 2 and `opencode-v1.db` for OpenCode 1 if both versions are installed. If `opencode.db` is already an OpenCode 1 database or `opencode-v2.db` already exists, OCO uses `opencode-v2.db` for OpenCode 2. When OCO first creates that separate database, it snapshots the OpenCode 1 database if there is one, including committed changes in the SQLite write ahead log, and lets OpenCode 2 migrate it. Later OpenCode 1 turns and sessions don't sync into an existing OpenCode 2 database. Sign in to OAuth backed MCP servers again in OpenCode 2 if they report that they need authentication.
 
 Session sharing, tool ID lists, in app runtime config edits, and the session todo list are available in OCO on OpenCode 1. For OpenCode 2, edit the OpenCode config file and use **View > Force Reload**.
 
 #### Use `opencode.db` for OpenCode 2
 
-Use this layout if another app reads OpenCode 2 usage from the standard `opencode.db` path. It keeps the existing OpenCode 2 sessions and leaves any OpenCode 1 history that hasn't already been copied in a separate database.
+Apps that read the standard path can see your OpenCode 2 activity after you move `opencode-v2.db` to `opencode.db`. If both files contain OpenCode 2 history, keep both until you've decided which history to use.
 
 1. Quit OCO, OpenCode, and any app with either database open. In `~/.local/share/opencode` (or `$XDG_DATA_HOME/opencode`), check that neither database has a `-wal`, `-shm`, or `-journal` file. If sidecars remain, open the database in SQLite and run `PRAGMA journal_mode=DELETE;` to checkpoint it. Check again before moving either file
-2. Copy the migrated `opencode-v2.db` to a temporary file in the same directory. Check that `opencode-v1.db` doesn't already exist, then rename `opencode.db` to `opencode-v1.db`. Rename the temporary copy to `opencode.db`. Keep the original `opencode-v2.db` as a backup
-3. Launch OCO with `OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB=1 oc-orchestrator`. Set **Default OpenCode version** to OpenCode 2 if you want new agents to use it
+2. Back up `opencode-v2.db` under a different name, such as `opencode-v2.backup.db`. If `opencode.db` holds OpenCode 1 history, check that `opencode-v1.db` doesn't already exist, then rename `opencode.db` to `opencode-v1.db`. Rename `opencode-v2.db` to `opencode.db`
+3. Launch OCO normally. Set **Default OpenCode version** to OpenCode 2 if you want new agents to use it
 
-Keep the flag set whenever you launch OCO with this layout. For standalone OpenCode 1 commands, set `OPENCODE_DB=opencode-v1.db`. If you use an older OCO build with this layout, set both `OPENCODE_DB=opencode-v1.db` and `OPENCODE_V2_DB=opencode.db` when launching OCO.
+If you've already moved to `opencode.db` and kept the old `opencode-v2.db` as a backup, rename the backup before a normal launch. For standalone OpenCode 1 commands, use `OPENCODE_DB=opencode-v1.db`. If you use an older OCO build with this layout, set both `OPENCODE_DB=opencode-v1.db` and `OPENCODE_V2_DB=opencode.db` when launching OCO.
 
 ## Run
 

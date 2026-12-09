@@ -65,6 +65,8 @@ beforeEach(() => {
   vi.spyOn(database, 'getPreference').mockReturnValue(undefined)
   vi.stubEnv('OPENCODE_PATH', 'opencode')
   vi.stubEnv('OPENCODE_V2_PATH', 'opencode2')
+  vi.stubEnv('OPENCODE_DB', ':memory:')
+  vi.stubEnv('OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB', undefined)
   vi.mocked(readRuntimeHealth).mockResolvedValue('2.0-test')
   vi.mocked(installMessagePersistenceCompat).mockResolvedValue('/test/opencode.db')
 })
