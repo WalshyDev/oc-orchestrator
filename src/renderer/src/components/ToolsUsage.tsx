@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useRef, memo } from 'react'
 import { Wrench, CaretDown, CaretRight, MagnifyingGlass } from '@phosphor-icons/react'
 import { SubagentProgress } from './SubagentProgress'
-import type { ChildTranscriptEntry, DisplayToolState } from '../lib/subagent-progress'
+import { isSubagentTool, type ChildTranscriptEntry, type DisplayToolState } from '../lib/subagent-progress'
 import { ToolCallHeader } from './ToolCallHeader'
 import type { OutputVerbosity } from '../data/settings'
 import { useMostRecentExpansion } from '../hooks/useMostRecentExpansion'
@@ -17,12 +17,9 @@ export interface ToolCall {
   variant?: string
   timestamp: number
   childActivityAt?: number
-  /** For the `task` tool — sessionId of the sub-agent, so the UI can
-   *  render live progress by reading the child session's messages. */
+  /** Session whose messages supply the subagent's live progress */
   childSessionId?: string
-  /** For the `task` tool — a flattened snapshot of the sub-agent's
-   *  transcript, computed by the app whenever the parent message list
-   *  rebuilds. Populated only when `childSessionId` is set. */
+  /** Transcript entries for the linked child session */
   childTranscript?: ChildTranscriptEntry[]
 }
 
@@ -44,12 +41,12 @@ function formatRelativeTime(timestamp: number): string {
 
 export function shouldAutoExpandTool(tool: ToolCall, verbosity: OutputVerbosity, manuallyCollapsed: boolean): boolean {
   return !manuallyCollapsed && (
-    verbosity === 'all' || (verbosity === 'some' && tool.name !== 'task')
+    verbosity === 'all' || (verbosity === 'some' && !isSubagentTool(tool.name))
   )
 }
 
 function toolActivityAt(tool: ToolCall): number {
-  if (tool.name === 'task' && tool.state === 'running') {
+  if (isSubagentTool(tool.name) && tool.state === 'running') {
     return Math.max(tool.timestamp, tool.childActivityAt ?? tool.timestamp)
   }
   return tool.timestamp
@@ -238,7 +235,7 @@ export const ToolsUsage = memo(function ToolsUsage({ tools, verbosity = 'none' }
                       </pre>
                     </div>
                   )}
-                  {tool.name === 'task' && (tool.state === 'running' || tool.childTranscript?.length) && (
+                  {isSubagentTool(tool.name) && (tool.state === 'running' || !!tool.childTranscript?.length) && (
                     <CollapsibleSubagentProgress tool={tool} verbosity={verbosity} />
                   )}
                   {tool.output && (
@@ -251,7 +248,7 @@ export const ToolsUsage = memo(function ToolsUsage({ tools, verbosity = 'none' }
                       </pre>
                     </div>
                   )}
-                  {!tool.input && !tool.output && tool.name !== 'task' && (
+                  {!tool.input && !tool.output && !isSubagentTool(tool.name) && (
                     <div className="text-[11px] text-kumo-subtle italic">No input/output data</div>
                   )}
                 </div>

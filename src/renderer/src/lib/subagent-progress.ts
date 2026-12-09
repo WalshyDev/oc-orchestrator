@@ -29,15 +29,21 @@ export interface TaskPartDescriptor {
   childSessionId?: string
 }
 
+export function isSubagentTool(name: string | undefined): boolean {
+  return name === 'task' || name === 'subagent'
+}
+
 export function mapToolState(
   toolName: string | undefined,
   toolState?: string,
-  active = true
+  active = true,
+  childRunning = false
 ): DisplayToolState {
-  if (toolState === 'completed') return 'completed'
   if (toolState === 'error' || toolState === 'failed') return 'failed'
+  if (childRunning && toolName === 'subagent') return 'running'
+  if (toolState === 'completed') return 'completed'
   if (toolName === 'shell' && toolState === 'pending') return 'pending'
-  return toolName === 'task' && !active ? 'failed' : 'running'
+  return isSubagentTool(toolName) && !active ? 'failed' : 'running'
 }
 
 export function getActiveAssistantMessage(
@@ -51,12 +57,6 @@ export function getActiveAssistantMessage(
     if (!latest || message.createdAt > latest.createdAt) latest = message
   }
   return latest?.completedAt === undefined && !latest?.errored ? latest : undefined
-}
-
-export function getChildSessionId(partState: Record<string, unknown> | undefined): string | undefined {
-  const metadata = partState?.metadata as Record<string, unknown> | undefined
-  const sessionId = metadata?.sessionId
-  return typeof sessionId === 'string' ? sessionId : undefined
 }
 
 export function getToolMetadataOutput(partState: Record<string, unknown> | undefined): string | undefined {
@@ -156,10 +156,28 @@ export function collectSessionSubtreeIds(
   return result
 }
 
+export function getRunningSubagentParts(
+  messages: readonly LiveMessage[],
+  runningSessions?: ReadonlySet<string>
+): Set<string> {
+  const latestByChild = new Map<string, string>()
+  if (runningSessions?.size) {
+    for (const message of messages) {
+      for (const part of message.parts) {
+        if (part.toolName === 'subagent' && part.childSessionId && runningSessions.has(part.childSessionId)) {
+          latestByChild.set(part.childSessionId, part.id)
+        }
+      }
+    }
+  }
+  return new Set(latestByChild.values())
+}
+
 export function buildChildTranscript(
   sessionId: string,
   getMessagesForSession: (sessionId: string) => LiveMessage[],
   active = true,
+  runningSessions?: ReadonlySet<string>,
   ancestors: ReadonlySet<string> = new Set()
 ): ChildTranscriptEntry[] {
   if (ancestors.has(sessionId)) return []
@@ -169,6 +187,7 @@ export function buildChildTranscript(
   const entries: ChildTranscriptEntry[] = []
   const messages = getMessagesForSession(sessionId)
   const latestMessage = getActiveAssistantMessage(messages, active)
+  const runningParts = getRunningSubagentParts(messages, runningSessions)
 
   for (const message of messages) {
     if (message.role !== 'assistant') continue
@@ -185,7 +204,7 @@ export function buildChildTranscript(
           variant: message.variant
         })
       } else if (part.type === 'tool' && part.toolName) {
-        const toolState = mapToolState(part.toolName, part.toolState, messageActive)
+        const toolState = mapToolState(part.toolName, part.toolState, messageActive, runningParts.has(part.id))
         entries.push({
           id: part.id,
           kind: 'tool',
@@ -198,7 +217,13 @@ export function buildChildTranscript(
           toolOutput: part.text,
           childSessionId: part.childSessionId,
           childTranscript: part.childSessionId
-            ? buildChildTranscript(part.childSessionId, getMessagesForSession, toolState === 'running', nextAncestors)
+            ? buildChildTranscript(
+                part.childSessionId,
+                getMessagesForSession,
+                toolState === 'running',
+                toolState === 'running' ? runningSessions : undefined,
+                nextAncestors
+              )
             : undefined
         })
       }
@@ -244,7 +269,7 @@ export function orderTranscriptByActivity(messages: Message[]): Message[] {
       message,
       index,
       activityAt: message.toolCalls
-        ?.filter((tool) => tool.name === 'task' && tool.state === 'running')
+        ?.filter((tool) => isSubagentTool(tool.name) && tool.state === 'running')
         .reduce((latest, tool) => Math.max(latest, tool.childActivityAt ?? latest), message.activityAt ?? 0)
         ?? message.activityAt
         ?? index
@@ -255,13 +280,13 @@ export function orderTranscriptByActivity(messages: Message[]): Message[] {
 
 export function splitTaskToolGroups(message: Message): Message[] {
   const tools = message.toolCalls
-  if (message.role !== 'tool-group' || !tools?.some((tool) => tool.name === 'task')) {
+  if (message.role !== 'tool-group' || !tools?.some((tool) => isSubagentTool(tool.name))) {
     return [message]
   }
 
   const groups = tools.reduce<Array<typeof tools>>((result, tool) => {
     const previous = result[result.length - 1]
-    if (tool.name !== 'task' && previous?.every((item) => item.name !== 'task')) {
+    if (!isSubagentTool(tool.name) && previous?.every((item) => !isSubagentTool(item.name))) {
       previous.push(tool)
     } else {
       result.push([tool])
@@ -296,7 +321,7 @@ export function summarizeChildToolInput(name: string, input: string | undefined)
         case 'grep': return pick('pattern')
         case 'glob': return pick('pattern')
         case 'webfetch': return pick('url')
-        case 'task': return pick('description', 'prompt')
+        case 'task': case 'subagent': return pick('description', 'prompt')
         default: return undefined
       }
     })()

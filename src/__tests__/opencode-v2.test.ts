@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { IntegrationAttempt, OpenCodeEvent, SessionMessageInfo } from '@opencode/client'
 import { createReleasedOpenCode } from '../main/services/opencode-v2'
-import { v2Events } from '../main/services/opencode-v2-events'
+import { v2Events, v2Message } from '../main/services/opencode-v2-events'
 
 const previous: SessionMessageInfo = {
   id: 'previous', type: 'assistant', time: { created: 1 }, agent: 'build',
@@ -44,6 +44,42 @@ it('returns the whole transcript in chronological order when history spans pages
 
   const result = await client.session.messages({ sessionID: 'session' })
   expect(result.data?.map((message) => message.info.id)).toEqual([previous.id, prompt.id, ...recent.map(({ id }) => id)])
+})
+
+it('preserves interrupted tool output without reporting a cancelled step as a session failure', async () => {
+  const { raw } = createReleasedOpenCode('http://localhost', process.cwd(), 'test')
+  const interrupted = { type: 'aborted', message: 'Step interrupted' }
+  const message: SessionMessageInfo = {
+    ...reply,
+    time: { created: 3, completed: 4 },
+    finish: 'error',
+    error: interrupted,
+    content: [{ type: 'tool', id: 'shell', name: 'shell', state: {
+      status: 'error', input: { command: 'sleep 10' }, error: { ...interrupted, message: 'Tool execution interrupted: shell' }
+    } }]
+  }
+  vi.spyOn(raw.session.message, 'get').mockResolvedValue(message)
+  const failure = { type: 'aborted', message: 'The session could not resume after restarting' }
+  const events: OpenCodeEvent[] = [
+    {
+      id: 'step', created: 4, durable: { aggregateID: 'session', seq: 1, version: 1 },
+      type: 'session.step.failed', data: { sessionID: 'session', assistantMessageID: message.id, error: interrupted }
+    },
+    {
+      id: 'execution', created: 5, durable: { aggregateID: 'session', seq: 2, version: 1 },
+      type: 'session.execution.failed', data: { sessionID: 'session', error: failure }
+    }
+  ]
+  const stream = { async *[Symbol.asyncIterator]() { yield* events } }
+  const translated = await Array.fromAsync(v2Events(raw, stream, process.cwd()))
+  expect(translated).toMatchObject([
+    { type: 'message.updated', properties: { info: { error: undefined, time: { completed: 4 } } } },
+    { type: 'message.part.updated', properties: { part: { state: { status: 'error', error: 'Tool execution interrupted: shell' } } } },
+    { type: 'session.error', properties: { error: { name: 'aborted', data: { message: failure.message } } } },
+    { type: 'session.idle', properties: { sessionID: 'session' } }
+  ])
+  expect(v2Message('session', { ...message, error: { type: 'unknown', message: 'Provider unavailable' } })?.info.error)
+    .toMatchObject({ name: 'unknown', data: { message: 'Provider unavailable' } })
 })
 
 describe('OpenCode 2 MCP sign-in', () => {

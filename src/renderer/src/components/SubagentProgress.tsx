@@ -1,5 +1,5 @@
 import { CircleNotch } from '@phosphor-icons/react'
-import type { ChildTranscriptEntry, DisplayToolState } from '../lib/subagent-progress'
+import { isSubagentTool, type ChildTranscriptEntry, type DisplayToolState } from '../lib/subagent-progress'
 import { formatResponseMetadata } from '../lib/transcript-metadata'
 
 interface SubagentProgressProps {
@@ -77,7 +77,7 @@ export function SubagentProgress({ entries, state, childSessionId }: SubagentPro
                       {entry.toolOutput}
                     </pre>
                   )}
-                  {entry.label === 'task' && (entry.toolState === 'running' || entry.childTranscript?.length) && (
+                  {isSubagentTool(entry.label) && (entry.toolState === 'running' || !!entry.childTranscript?.length) && (
                     <SubagentProgress
                       entries={entry.childTranscript ?? []}
                       state={entry.toolState ?? 'running'}

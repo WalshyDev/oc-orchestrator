@@ -1,9 +1,21 @@
 // @vitest-environment jsdom
 import { act, createElement, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { McpModal } from '../renderer/src/components/McpModal'
 import { createDemoApi } from '../renderer/src/demoApi'
+
+beforeAll(() => {
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false } }
+  })
+})
+
+afterAll(() => {
+  Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+  Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+})
 
 it('shows MCP errors and reloads status before offering another toggle', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -60,13 +72,11 @@ it('keeps the MCP list visible while checking status, then offers sign-in', asyn
   const needsAuth = { status: 'needs_auth', canSignIn: true, error: 'Unauthorized' }
   const ready = { ok: true, data: { 'google-workspace': needsAuth } }
   const statusPoll = Promise.withResolvers<typeof ready>()
+  const connected = Promise.withResolvers<Awaited<ReturnType<typeof window.api.getMcpStatus>>>()
   const getMcpStatus = vi.fn()
     .mockResolvedValueOnce({ ok: true, data: { 'google-workspace': { status: 'pending' } } })
     .mockReturnValueOnce(statusPoll.promise)
-    .mockResolvedValueOnce({
-      ok: true,
-      data: { 'google-workspace': { status: 'connected' }, wiki: needsAuth, legacy: { status: 'needs_auth' } }
-    })
+    .mockReturnValueOnce(connected.promise)
   const signInMcp = vi.fn().mockReturnValueOnce(firstSignIn.promise).mockReturnValueOnce(secondSignIn.promise)
   const cancelMcpSignIn = vi.fn().mockResolvedValue({ ok: true })
   window.api = { ...createDemoApi(), getMcpStatus, signInMcp, cancelMcpSignIn }
@@ -91,12 +101,20 @@ it('keeps the MCP list visible while checking status, then offers sign-in', asyn
     expect(signInMcp).toHaveBeenCalledExactlyOnceWith('agent-1', 'google-workspace')
     expect(host.textContent).toContain('Signing in…')
     await act(async () => firstSignIn.resolve({ ok: true }))
+    expect(host.textContent).toContain('google-workspace')
+    expect(host.textContent).not.toContain('Loading MCP servers')
+    await act(async () => connected.resolve({
+      ok: true,
+      data: { 'google-workspace': { status: 'connected' }, wiki: needsAuth, legacy: { status: 'needs_auth' } }
+    }))
     expect(host.textContent).toContain('1 of 3 connected')
     expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toContain('Connect')
 
     await click('Sign in')
     expect(signInMcp).toHaveBeenLastCalledWith('agent-1', 'wiki')
-    await click('Close')
+    const dialog = host.querySelector('dialog')!
+    expect(dialog.open).toBe(true)
+    await act(async () => dialog.dispatchEvent(new Event('cancel', { cancelable: true })))
     expect(cancelMcpSignIn).toHaveBeenCalledTimes(1)
     await act(async () => secondSignIn.resolve({ ok: false }))
     expect(getMcpStatus).toHaveBeenCalledTimes(3)
