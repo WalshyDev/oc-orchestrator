@@ -1,18 +1,23 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { existsSync, linkSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { prepareV2Database } from '../main/services/opencode-v2-database'
+import { configureOpenCodeDatabase, prepareV2Database } from '../main/services/opencode-v2-database'
 
 const roots: string[] = []
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-function fixture() {
+function temporaryDirectory() {
   const root = mkdtempSync(join(tmpdir(), 'oco-v2-snapshot-'))
   roots.push(root)
+  return root
+}
+
+function fixture() {
+  const root = temporaryDirectory()
   const env = { OPENCODE_DB: join(root, 'legacy.db'), OPENCODE_V2_DB: join(root, 'v2.db') }
   const db = new DatabaseSync(env.OPENCODE_DB)
   db.exec('CREATE TABLE history (text TEXT); INSERT INTO history VALUES (\'saved\')')
@@ -62,5 +67,46 @@ describe('OpenCode 2 history snapshot', () => {
     linkSync(env.OPENCODE_DB, env.OPENCODE_V2_DB)
     await expect(prepareV2Database(env)).rejects.toThrow('different file')
     expect(existsSync(env.OPENCODE_DB)).toBe(true)
+  })
+})
+
+describe('OpenCode 2 at the standard database path', () => {
+  function fixture() {
+    const root = temporaryDirectory()
+    const data = join(root, 'opencode')
+    mkdirSync(data)
+    return {
+      env: { XDG_DATA_HOME: root, OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB: '1' },
+      canonical: join(data, 'opencode.db'),
+      legacy: join(data, 'opencode-v1.db')
+    }
+  }
+
+  it('requires a prepared V2 database and leaves an unmigrated database untouched', async () => {
+    const { env, canonical } = fixture()
+    await expect(configureOpenCodeDatabase(env, 2)).rejects.toThrow('Place your migrated OpenCode 2 database')
+    expect(existsSync(canonical)).toBe(false)
+
+    const db = new DatabaseSync(canonical)
+    try {
+      db.exec('CREATE TABLE session (id TEXT); INSERT INTO session VALUES (\'legacy\')')
+      await expect(configureOpenCodeDatabase(env, 2)).rejects.toThrow('Place your migrated OpenCode 2 database')
+      expect(db.prepare('SELECT id FROM session').get()).toEqual({ id: 'legacy' })
+
+      db.exec('CREATE TABLE session_v2 (id TEXT); CREATE TABLE session_message (id TEXT)')
+      db.exec('CREATE TABLE kv (key TEXT, value TEXT)')
+      db.prepare('INSERT INTO kv VALUES (?, ?)').run('migration.v1-v2', '{"phase":"sessions"}')
+      await expect(configureOpenCodeDatabase(env, 2)).rejects.toThrow('Place your migrated OpenCode 2 database')
+    } finally {
+      db.close()
+    }
+  })
+
+  it('refuses to start V1 if its separate database is missing or aliases opencode.db', async () => {
+    const { env, canonical, legacy } = fixture()
+    new DatabaseSync(canonical).close()
+    await expect(configureOpenCodeDatabase(env, 1)).rejects.toThrow('separate OpenCode 1 database')
+    linkSync(canonical, legacy)
+    await expect(configureOpenCodeDatabase(env, 1)).rejects.toThrow('separate OpenCode 1 database')
   })
 })
