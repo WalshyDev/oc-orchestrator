@@ -1,3 +1,4 @@
+import type { JobInfo } from '@opencode/client'
 import type { ProjectSettings, WorktreeStrategy } from '../../../shared/project'
 import type { SessionListEntry, SessionListPage } from '../../../shared/session-browser'
 import type { AgentFolder, FolderSnapshot } from '../../../shared/folders'
@@ -69,7 +70,7 @@ export interface OrchestratorApi {
   listAgents: () => Promise<IpcResult<ListAgentsPayload>>
   isAgentsRestored: () => Promise<IpcResult<boolean>>
   updateAgentMeta: (agentId: string, meta: { displayName?: string; taskSummary?: string; persistedStatus?: string; labelIds?: string[]; prUrl?: string }) => Promise<IpcResult>
-  getStatuses: () => Promise<IpcResult<AgentStatusesPayload>>
+  getStatuses: (runtimeId?: string) => Promise<IpcResult<AgentStatusesPayload>>
   replyToQuestion: (agentId: string, requestId: string, answers: string[][]) => Promise<IpcResult>
   rejectQuestion: (agentId: string, requestId: string) => Promise<IpcResult>
   listQuestions: () => Promise<IpcResult<PendingQuestionsPayload>>
@@ -313,6 +314,7 @@ export type AgentStatusesPayload = Record<string, {
   agentId: string
   runtimeId?: string
   activeSessionIds?: string[]
+  runningJobs?: JobInfo[]
   status: {
     type: string
     attempt?: number

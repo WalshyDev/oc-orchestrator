@@ -245,6 +245,7 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
       share: async () => { throw new Error('OpenCode 2 does not expose session sharing through its server API') },
       todo: async () => ({ data: [] })
     },
+    listRunningJobs: (options) => raw.experimental.job.list({ status: 'running' }, options),
     event: {
       subscribe: async (_input, options) => {
         const signal = options?.signal

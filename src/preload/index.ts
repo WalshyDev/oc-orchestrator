@@ -144,8 +144,8 @@ const api = {
   updateAgentMeta: (agentId: string, meta: { displayName?: string; taskSummary?: string; persistedStatus?: string; labelIds?: string[] }): Promise<IpcResult> =>
     ipcRenderer.invoke('agent:update-meta', agentId, meta),
 
-  getStatuses: (): Promise<IpcResult> =>
-    ipcRenderer.invoke('agent:statuses'),
+  getStatuses: (runtimeId?: string): Promise<IpcResult> =>
+    ipcRenderer.invoke('agent:statuses', runtimeId),
 
   replyToQuestion: (agentId: string, requestId: string, answers: string[][]): Promise<IpcResult> =>
     ipcRenderer.invoke('agent:reply-question', agentId, requestId, answers),
