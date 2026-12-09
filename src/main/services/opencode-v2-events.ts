@@ -238,7 +238,7 @@ export async function* v2Events(
       for (const update of updates) if (update) yield update
       continue
     }
-    if (item.location && item.location.directory !== directory) continue
+    if (item.type !== 'experimental.job.updated' && item.location && item.location.directory !== directory) continue
     switch (item.type) {
       case 'session.created':
         yield event(item.type, { info: { ...item.data, id: item.data.sessionID, directory: item.data.location.directory } })
@@ -256,6 +256,7 @@ export async function* v2Events(
       case 'server.connected':
       case 'model.updated':
       case 'command.updated':
+      case 'experimental.job.updated':
         yield event(item.type, item.data)
         break
       case 'session.execution.started':

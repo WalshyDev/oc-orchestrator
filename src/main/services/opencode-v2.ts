@@ -170,17 +170,16 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
   }
 
   async function listSessions(
-    input: Parameters<RuntimeClient['session']['list']>[0], parentID: string | null | undefined,
+    input: NonNullable<Parameters<typeof raw.session.list>[0]>,
     options?: RuntimeRequestOptions
   ): Promise<RuntimeSession[]> {
     const results: RuntimeSession[] = []
     let cursor: string | undefined
     do {
-      const limit = Math.min((input?.limit ?? Infinity) - results.length, PAGE_SIZE)
-      const page = await raw.session.list({ directory: input?.directory, parentID, limit, cursor, order: 'desc',
-        search: input?.search, archived: false }, options)
+      const limit = Math.min((input.limit ?? Infinity) - results.length, PAGE_SIZE)
+      const page = await raw.session.list({ ...input, limit, cursor, order: 'desc', archived: false }, options)
       results.push(...page.data.map(v2Session))
-      if (page.data.length < limit || results.length >= (input?.limit ?? Infinity)) break
+      if (page.data.length < limit || results.length >= (input.limit ?? Infinity)) break
       const next = page.cursor.next ?? undefined
       if (next && next === cursor) throw new Error('OpenCode session pagination did not advance')
       cursor = next
@@ -197,8 +196,14 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
       update: async ({ sessionID, title, time }, options) => ({ data: await raw.session.update({ sessionID, title,
         archived: time?.archived === undefined ? undefined : time.archived > 0 }, options) }),
       delete: async ({ sessionID }, options) => ({ data: await raw.session.remove({ sessionID }, options) }),
-      list: async (input, options) => ({ data: await listSessions(input, input?.roots ? null : undefined, options) }),
-      children: async ({ sessionID }, options) => ({ data: await listSessions(undefined, sessionID, options) }),
+      list: async (input, options) => ({ data: await listSessions({
+        directory: input?.directory, search: input?.search, limit: input?.limit, parentID: input?.roots ? null : undefined
+      }, options) }),
+      listByProject: async (input, options) => {
+        const { project } = await raw.location.get({ location: location(input) }, options)
+        return { data: await listSessions({ project: project.id, parentID: null, limit: input.limit }, options) }
+      },
+      children: async ({ sessionID }, options) => ({ data: await listSessions({ parentID: sessionID }, options) }),
       fork: async ({ sessionID, messageID }, options) => ({ data: v2Session(await raw.session.fork({ sessionID, before: messageID }, options)) }),
       status: async (_input, options) => ({ data: Object.fromEntries(
         Object.keys(await raw.session.active(options)).map((sessionID) => [sessionID, { type: 'busy' } as const])
@@ -240,6 +245,7 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
       share: async () => { throw new Error('OpenCode 2 does not expose session sharing through its server API') },
       todo: async () => ({ data: [] })
     },
+    listRunningJobs: (options) => raw.experimental.job.list({ status: 'running' }, options),
     event: {
       subscribe: async (_input, options) => {
         const signal = options?.signal

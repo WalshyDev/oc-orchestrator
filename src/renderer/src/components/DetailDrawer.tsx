@@ -2056,7 +2056,9 @@ function AgentConfigPanel({
 type MessageRefCallback = (id: string, node: HTMLElement | null) => void
 
 function AgentActivity({ agent, messages }: { agent: AgentRuntime; messages: Message[] }) {
-  if ((agent.sessionStatus ?? agent.status) !== 'running') return null
+  const parentRunning = (agent.sessionStatus ?? agent.status) === 'running'
+  const jobs = agent.backgroundJobs
+  if (!parentRunning && !jobs?.length) return null
 
   let hasRunningTool = false
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -2075,7 +2077,18 @@ function AgentActivity({ agent, messages }: { agent: AgentRuntime; messages: Mes
 
   return (
     <div data-agent-activity role="status" className="px-3 py-2 text-[11px] text-kumo-subtle">
-      {activity}
+      {parentRunning && <div>{activity}</div>}
+      {!!jobs?.length && (
+        <ul aria-label="Running background tasks" className="space-y-1">
+          {jobs.map((job) => (
+            <li key={job.id} className="flex items-center gap-1.5">
+              <CircleNotch size={11} className="shrink-0 animate-spin text-status-running" />
+              <span className="shrink-0">Running in background:</span>
+              <span className="truncate" title={job.title}>{job.title ?? job.kind}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }

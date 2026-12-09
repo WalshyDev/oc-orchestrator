@@ -39,7 +39,9 @@ export function AgentDiagnostics({ agent, workspacePath, messages, events }: {
     ? new Date(agent.lastActivityAtMs)
     : undefined
   let activity = statusLabel(agent.status)
-  if (agent.status === 'running') {
+  if (agent.status === 'running' && agent.sessionStatus) {
+    activity = 'Background tasks running'
+  } else if (agent.status === 'running') {
     if (retry) activity = `Provider retry #${retry.attempt}`
     else if (activeTools.length > 0) activity = `Waiting for ${activeTools.map((tool) => tool.name).join(', ')}`
     else if (quiet) activity = 'Waiting for model output. No tool is running. OpenCode has not reported a cause; this could be provider latency or a silent stall.'

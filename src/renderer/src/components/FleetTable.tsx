@@ -1373,6 +1373,7 @@ function AgentRow({
 }) {
   const urgent = isUrgent(agent)
   const isStale = !!agent.blockedSince
+  const backgroundJobCount = agent.backgroundJobs?.length ?? 0
   const flashing = isRecentlyAttached(agent.id)
   const displayedModel = getDisplayedModel(agent)
   const displayedVariant = getDisplayedVariant(agent)
@@ -1512,6 +1513,11 @@ function AgentRow({
         <td className="px-3 py-2 overflow-hidden">
           <div className="flex flex-col gap-0.5">
             <StatusBadge status={agent.status} />
+            {backgroundJobCount > 0 && (
+              <span className="text-[10px] text-kumo-subtle">
+                {backgroundJobCount} background task{backgroundJobCount === 1 ? '' : 's'}
+              </span>
+            )}
             <span className={`font-mono text-[10px] ${isStale ? 'text-kumo-danger font-medium' : 'text-kumo-subtle'}`}>
               {agent.lastActivityAt}
             </span>

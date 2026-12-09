@@ -574,9 +574,9 @@ export function registerIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle('agent:statuses', async () => {
+  ipcMain.handle('agent:statuses', async (_event, runtimeId?: string) => {
     try {
-      const statuses = await agentController.getSessionStatuses()
+      const statuses = await agentController.getSessionStatuses(runtimeId)
       return { ok: true, data: statuses }
     } catch (error) {
       logIpcError('agent:statuses', error)

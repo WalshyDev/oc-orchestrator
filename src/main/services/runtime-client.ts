@@ -1,6 +1,7 @@
 import type {
   Config, OpencodeClient, Part, PermissionRequest, QuestionRequest, SessionStatus, ToolPart
 } from '@opencode-ai/sdk/v2/client'
+import type { JobInfo } from '@opencode/client'
 
 export interface RuntimeRequestOptions {
   signal?: AbortSignal
@@ -70,6 +71,7 @@ export interface RuntimeClient {
     update: Op<Session['update']>
     delete: Op<Session['delete']>
     list: Op<Session['list'], RuntimeSession[]>
+    listByProject?: (input: { directory: string; limit: number }, options?: RuntimeRequestOptions) => Promise<{ data: RuntimeSession[] }>
     status: Op<Session['status'], Record<string, SessionStatus>>
     children: Op<Session['children'], RuntimeSession[]>
     fork: Op<Session['fork'], RuntimeSession>
@@ -89,6 +91,7 @@ export interface RuntimeClient {
     subscribe: (input: Input<OpencodeClient['event']['subscribe']>, options?: RuntimeRequestOptions) =>
       Promise<{ stream: AsyncIterable<RuntimeEvent> }>
   }
+  listRunningJobs?: (options?: RuntimeRequestOptions) => Promise<JobInfo[]>
   permission: {
     list: Op<OpencodeClient['permission']['list'], PermissionRequest[]>
     reply: Op<OpencodeClient['permission']['reply']>

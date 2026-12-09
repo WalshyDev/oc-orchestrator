@@ -302,6 +302,7 @@ describe('launch directory validation', () => {
 
   it('imports a home session without creating a Git worktree', async () => {
     const home = '/Users/example'
+    const homeSession = { ...sessions[0], id: 'source-home', title: 'Home session', directory: home }
     window.api.getHomeDirectory = vi.fn().mockResolvedValue({ ok: true, data: home })
     window.api.validateDirectory = vi.fn().mockResolvedValue({ ok: true, data: true })
     window.api.validateGitRepo = vi.fn().mockResolvedValue({ ok: true, data: false })
@@ -310,13 +311,14 @@ describe('launch directory validation', () => {
     window.api.importSession = vi.fn().mockResolvedValue({
       ok: true, data: { id: 'home-import', sessionId: 'home-session', directory: home, status: 'idle' }
     })
-    window.api.listSessionsByProject = vi.fn().mockResolvedValue({
-      ok: true, data: [{ ...sessions[0], directory: home }]
-    })
+    window.api.listSessionsByProject = vi.fn(async (directory) => ({
+      ok: true, data: directory === home ? [homeSession] : sessions
+    }))
     await act(async () => root.render(createElement(App)))
     await clickButton('Launch Agent')
     await clickButton('Import Session')
-    await settle()
+    await settle(550)
+    await selectSession()
     const directoryButton = Array.from(document.querySelectorAll('button')).find((element) => element.textContent?.includes('/tmp/repo'))!
     await act(async () => directoryButton.click())
     const homeButton = Array.from(document.querySelectorAll('button')).find((element) => element.textContent === 'Home / QuickStart (~)')!
@@ -324,13 +326,13 @@ describe('launch directory validation', () => {
     await settle(550)
     expect(window.api.validateDirectory).toHaveBeenCalledWith(home)
     expect(window.api.validateGitRepo).not.toHaveBeenCalled()
-    expect(window.api.listSessionsByProject).toHaveBeenCalledWith(home, undefined)
+    expect(window.api.listSessionsByProject).toHaveBeenLastCalledWith(home, undefined)
     expect(document.body.textContent).toContain('Use Current Directory')
-    await selectSession()
+    await selectSession(homeSession.title)
     await clickButton('Fork & Launch')
     await settle()
     expect(window.api.importSession).toHaveBeenCalledWith(expect.objectContaining({
-      sourceSessionId: 'source-a', sourceDirectory: home, targetDirectory: home
+      sourceSessionId: homeSession.id, sourceDirectory: home, targetDirectory: home
     }))
     expect(window.api.createWorktree).not.toHaveBeenCalled()
   })

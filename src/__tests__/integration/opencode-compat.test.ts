@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { createServer, type ServerResponse } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -89,12 +90,28 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
           })
         }
       }
+      if (text.includes('compat-background')) {
+        const job = ['first', 'second'].find((name) => !completed(`call_${name}`))
+        if (job) {
+          return {
+            id: `call_${job}`,
+            name: 'shell',
+            arguments: JSON.stringify({
+              command: `while [ ! -f .finish-${job} ]; do sleep 0.1; done`,
+              workdir: directory,
+              background: true,
+              timeout: 30_000
+            })
+          }
+        }
+      }
       return undefined
     })()
     const answer = (() => {
       if (text.includes('compat-permission')) return 'PERMISSION_OK'
       if (text.includes('compat-question')) return 'QUESTION_OK'
       if (text.includes('compat-resume')) return 'RESUME_OK'
+      if (text.includes('compat-background')) return 'BACKGROUND_OK'
       return 'STREAM_OK'
     })()
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
@@ -144,10 +161,12 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       OPENCODE_TEST_HOME: root,
       OPENCODE_DB: join(root, 'opencode.db'),
       OPENCODE_V2_DB: join(root, 'opencode-v2.db'),
-      OPENCODE_DISABLE_DEFAULT_PLUGINS: '1'
+      OPENCODE_DISABLE_DEFAULT_PLUGINS: '1',
+      OPENCODE_EXPERIMENTAL_CODE_MODE: '0'
     })) {
       vi.stubEnv(key, path)
     }
+    vi.stubEnv('OPENCODE_CONFIG_CONTENT', undefined)
     await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve))
     const address = model.address()
     if (!address || typeof address === 'string') {
@@ -386,5 +405,89 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
     expect(agentController.getAgent(remaining.id)).toMatchObject({ sessionId: remaining.sessionId, runtimeMajor: 1 })
     const restored = runtimeManager.getRuntime(agentController.getAgent(agentId)!.runtimeId)!
     expect(await hasAnswer(restored.client, sessionId, 'RESUME_OK')).toBe(true)
+  })
+
+  it('reports running shell jobs after their parent turn is idle', { timeout: 60_000 }, async ({ skip }) => {
+    if (!(await runtimeManager.installations()).some(({ major }) => major === 2)) return skip()
+    const runtime = await runtimeManager.ensureRuntime(directory, 2)
+    const jobEvents: Array<{ type: string; properties: unknown }> = []
+    const stream = new EventBridge(runtime.id, directory, runtime.client, (event) => jobEvents.push(event))
+    await stream.start()
+    try {
+      const agent = await agentController.launchAgent({
+        directory, runtimeMajor: 2, model: 'compat/compat', prompt: 'compat-background'
+      })
+      const { sessionId } = agent
+      await until(() => hasAnswer(runtime.client, sessionId, 'BACKGROUND_OK'))
+      await until(async () => !(await runtime.client.session.status()).data?.[sessionId])
+      const shellParts = (await messages(runtime.client, sessionId)).flatMap(({ parts }) => parts).flatMap((part) =>
+        part.type === 'tool' && part.tool === 'shell' && part.state.status === 'completed' ? [part] : []
+      )
+      expect(shellParts).toHaveLength(2)
+      const [first, second] = shellParts.map(({ state }) => state.metadata?.shellID)
+      expect(first).toEqual(expect.any(String))
+      expect(second).toEqual(expect.any(String))
+      expect(first).not.toBe(second)
+
+      const statuses = async () => (await agentController.getSessionStatuses())[sessionId]
+      expect(await statuses()).toMatchObject({
+        status: { type: 'idle' },
+        runningJobs: expect.arrayContaining([first, second].map((id) =>
+          expect.objectContaining({ id, sessionID: sessionId, kind: 'shell', status: 'running' })
+        ))
+      })
+      const sawJob = (id: unknown, status: string) => jobEvents.some((event) => {
+        const info = openCodeEventFields(openCodeEventFields(event.properties)?.info)
+        return event.type === 'experimental.job.updated' && info?.id === id && info?.status === status
+      })
+      await until(() => sawJob(first, 'running') && sawJob(second, 'running'))
+
+      writeFileSync(join(directory, '.finish-first'), '')
+      await until(() => sawJob(first, 'completed'))
+      expect(await statuses()).toMatchObject({
+        runningJobs: [expect.objectContaining({ id: second, status: 'running' })]
+      })
+      writeFileSync(join(directory, '.finish-second'), '')
+      await until(() => sawJob(second, 'completed'))
+      expect(await statuses()).toMatchObject({ runningJobs: [] })
+    } finally {
+      stream.stop()
+      writeFileSync(join(directory, '.finish-first'), '')
+      writeFileSync(join(directory, '.finish-second'), '')
+    }
+  })
+
+  it('limits import history to the selected project or folder', { timeout: 120_000 }, async () => {
+    const versions = process.env.OPENCODE_V2_PATH ? [1, 2] as const : [undefined]
+    for (const version of versions) {
+      const workspace = mkdtempSync(join(root, 'import-'))
+      const project = join(workspace, 'project')
+      const worktree = join(workspace, 'worktree')
+      const folder = join(workspace, 'folder')
+      const nestedFolder = join(folder, 'nested')
+      mkdirSync(project)
+      mkdirSync(nestedFolder, { recursive: true })
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'pipe' })
+      git('init')
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', `Import fixture ${version ?? 'default'}`)
+      git('worktree', 'add', '--detach', worktree)
+
+      const { client } = await runtimeManager.ensureRuntime(project, version)
+      const create = async (directory: string, title: string) =>
+        (await client.session.create({ directory, title }, { throwOnError: true })).data!.id
+      const projectSession = await create(project, 'Project history')
+      const worktreeSession = await create(worktree, 'Worktree history')
+      const folderSession = await create(folder, 'Folder history')
+      for (let index = 0; index < 101; index++) {
+        await create(nestedFolder, `Nested folder history ${index}`)
+      }
+      git('worktree', 'remove', worktree)
+
+      const projectHistory = await agentController.listSessionsByProject(project, version)
+      expect(new Map(projectHistory.map(({ id, directory }) => [id, directory]))).toEqual(new Map([
+        [projectSession, project], [worktreeSession, worktree]
+      ]))
+      expect(await agentController.listSessionsByProject(folder, version)).toMatchObject([{ id: folderSession, directory: folder }])
+    }
   })
 })

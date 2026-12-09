@@ -1,3 +1,4 @@
+import type { JobInfo } from '@opencode/client'
 import type { ToolCall } from '../components/ToolsUsage'
 
 // ── Status: server-derived, read-only ──
@@ -86,6 +87,7 @@ export interface AgentRuntime {
   taskSummary: string
   status: AgentStatus
   sessionStatus?: AgentStatus
+  backgroundJobs?: JobInfo[]
   labelIds: string[]
   model: string
   configuredModel?: string

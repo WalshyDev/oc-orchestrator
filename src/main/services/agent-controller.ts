@@ -1,6 +1,7 @@
 import { BrowserWindow } from 'electron'
 import { realpathSync } from 'node:fs'
 import type { TextPartInput, FilePartInput, SessionStatus } from '@opencode-ai/sdk/v2/client'
+import type { JobInfo } from '@opencode/client'
 import { getChildSessionId, openCodeEventFields, openCodeEventId, type OpenCodeMajor } from '../../shared/opencode'
 import type { RuntimeClient, RuntimeRequestOptions, RuntimeSession } from './runtime-client'
 import { buildSessionOwnerIndex, collectChildSessionTranscripts, dropSettledToolRequests, groupRequestsByOwner } from './child-session-hydration'
@@ -145,6 +146,11 @@ interface AgentSessionStatus {
   status: SessionStatus
   runtimeId?: string
   activeSessionIds?: string[]
+  runningJobs?: JobInfo[]
+}
+
+function getRunningJobs(runtime: RuntimeInfo): Promise<JobInfo[] | undefined> | undefined {
+  return runtime.client.listRunningJobs?.({ signal: AbortSignal.timeout(5_000) }).catch(() => undefined)
 }
 
 const IMPORT_SEED_MAX_BYTES = 50 * 1024
@@ -1375,12 +1381,13 @@ class AgentController {
   /**
    * Fetch session status for all active agents.
    */
-  async getSessionStatuses(): Promise<Record<string, AgentSessionStatus>> {
+  async getSessionStatuses(onlyRuntimeId?: string): Promise<Record<string, AgentSessionStatus>> {
     const statuses: Record<string, AgentSessionStatus> = {}
 
     // Group agents by runtime
     const byRuntime = new Map<string, AgentHandle[]>()
     for (const handle of this.agents.values()) {
+      if (onlyRuntimeId !== undefined && handle.runtimeId !== onlyRuntimeId) continue
       const existing = byRuntime.get(handle.runtimeId) ?? []
       existing.push(handle)
       byRuntime.set(handle.runtimeId, existing)
@@ -1393,9 +1400,10 @@ class AgentController {
       try {
         const directory = handles[0].directory
         const awaitingIdleTokens = new Map(this.transientTurnsAwaitingIdle)
-        const result = await runtime.client.session.status({
-          directory
-        })
+        const [result, runningJobs] = await Promise.all([
+          runtime.client.session.status({ directory }, { signal: AbortSignal.timeout(5_000) }),
+          getRunningJobs(runtime)
+        ])
 
         if (result.data) {
           const sessionStatuses = result.data
@@ -1406,7 +1414,7 @@ class AgentController {
             statuses[handle.sessionId] = {
               agentId: handle.id,
               status: sessionStatuses[handle.sessionId] ?? { type: 'idle' },
-              ...(activeSessionIds && { runtimeId, activeSessionIds })
+              ...(activeSessionIds && { runtimeId, activeSessionIds, runningJobs })
             }
           }
         }
@@ -1609,32 +1617,26 @@ class AgentController {
   }
 
   /**
-   * List all root sessions for a project directory (across all worktrees).
-   * Uses session.list without a directory filter, then excludes active
-   * and subagent sessions.
+   * List importable root sessions across a Git project's worktrees or from a single folder.
    */
   async listSessionsByProject(projectDirectory: string, runtimeMajor?: OpenCodeMajor): Promise<SessionListEntry[]> {
     const runtime = await this.ensureBridgeForDirectory(projectDirectory, runtimeMajor)
     runtimeManager.touchRuntimeActivity(runtime.id)
 
-    const result = await runtime.client.session.list({
-      roots: true,
-      limit: 100
-    })
+    const { session: sessionClient } = runtime.client
+    const isGitRepo = workspaceManager.isGitRepo(projectDirectory)
+    const directory = isGitRepo ? undefined : realpathSync(projectDirectory)
+    const limit = 100
+    // OpenCode 1 scopes the list to the runtime's project when the directory is omitted
+    const result = isGitRepo && sessionClient.listByProject
+      ? await sessionClient.listByProject({ directory: projectDirectory, limit }, { signal: AbortSignal.timeout(10_000) })
+      : await sessionClient.list({ directory, roots: true, limit }, { signal: AbortSignal.timeout(10_000) })
 
     if (!result.data) return []
 
-    const sessions = result.data as Array<{
-      id: string
-      title?: string
-      directory?: string
-      parentID?: string
-      time?: { created?: number; updated?: number }
-    }>
-
     const activeSessionIds = this.getActiveSessionIds()
 
-    return sessions
+    return result.data
       .filter((session) => !activeSessionIds.has(session.id) && !session.parentID)
       .map((session) => ({
         id: session.id,
@@ -2295,6 +2297,22 @@ class AgentController {
 
       await Promise.all(
         idleRuntimes.map(async (runtime) => {
+          if (runtime.client.listRunningJobs) {
+            const jobs = await getRunningJobs(runtime)
+            if (!jobs) return
+            try {
+              const directory = realpathSync(runtime.directory)
+              const sessions = await Promise.all([...new Set(jobs.map((job) => job.sessionID))]
+                .map((sessionID) => runtime.client.session.get({ sessionID }, {
+                  signal: AbortSignal.timeout(10_000), throwOnError: true
+                })))
+              if (sessions.some(({ data }) => !data?.directory || data.directory === directory)) return
+            } catch {
+              return
+            }
+            if (now - runtime.lastActivityAt < idleTimeoutMs
+              || leaseRegistry.hasActiveLeaseForDirectory(runtime.directory)) return
+          }
           console.log(
             `[AgentController] Stopping idle runtime ${runtime.id} after ${Math.round((now - runtime.lastActivityAt) / 1000)}s of inactivity`
           )

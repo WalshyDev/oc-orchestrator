@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RuntimeClient } from '../main/services/runtime-client'
 
 const mocks = vi.hoisted(() => ({
   sessionCreate: vi.fn(),
@@ -102,6 +103,7 @@ const persistedAgents = [
 const runtime = {
   id: 'runtime-1',
   directory: '/tmp/project',
+  lastActivityAt: 0,
   client: {
     session: {
       create: mocks.sessionCreate,
@@ -137,6 +139,7 @@ vi.mock('../main/services/runtime-manager', () => ({
   runtimeManager: {
     ensureRuntime: vi.fn().mockResolvedValue(runtime),
     getRuntime: vi.fn().mockReturnValue(runtime),
+    getAllRuntimes: () => [runtime],
     touchRuntimeActivity: mocks.touchRuntimeActivity,
   },
 }))
@@ -179,7 +182,7 @@ vi.mock('../main/services/workspace-manager', () => ({
 }))
 
 vi.mock('../main/services/lease-registry', () => ({
-  leaseRegistry: {},
+  leaseRegistry: { hasActiveLeaseForDirectory: () => false },
 }))
 
 const { agentController } = await import('../main/services/agent-controller')
@@ -227,6 +230,58 @@ describe('AgentController.executeCommand', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('keeps idle runtimes alive while jobs run or their status cannot be checked', async () => {
+    const client = runtime.client as unknown as RuntimeClient
+    const listRunningJobs = vi.fn<NonNullable<RuntimeClient['listRunningJobs']>>()
+    const stopRuntime = vi.spyOn(agentController, 'stopRuntime').mockResolvedValue()
+    client.listRunningJobs = listRunningJobs
+    const directory = runtime.directory
+    runtime.directory = process.cwd()
+    mocks.sessionGet.mockResolvedValue({ data: { directory: runtime.directory } })
+    vi.stubEnv('OC_ORCHESTRATOR_RUNTIME_IDLE_TIMEOUT_MS', '1')
+    try {
+      listRunningJobs.mockResolvedValue([{
+        id: 'script', kind: 'codemode', sessionID: 'existing-session', status: 'running', time: { started: 1 }
+      }])
+      await agentController['stopIdleRuntimes']()
+      expect(stopRuntime).not.toHaveBeenCalled()
+
+      listRunningJobs.mockRejectedValue(new Error('Job status unavailable'))
+      await agentController['stopIdleRuntimes']()
+      expect(stopRuntime).not.toHaveBeenCalled()
+
+      listRunningJobs.mockImplementationOnce(async () => {
+        runtime.lastActivityAt = Date.now()
+        return []
+      })
+      await agentController['stopIdleRuntimes']()
+      expect(stopRuntime).not.toHaveBeenCalled()
+      runtime.lastActivityAt = 0
+
+      listRunningJobs.mockResolvedValue([])
+      await agentController['stopIdleRuntimes']()
+      expect(stopRuntime).toHaveBeenCalledExactlyOnceWith(runtime.id)
+
+      stopRuntime.mockClear()
+      listRunningJobs.mockResolvedValue([{
+        id: 'other', kind: 'codemode', sessionID: 'other-session', status: 'running', time: { started: 1 }
+      }])
+      mocks.sessionGet.mockResolvedValue({ data: { directory: '/other-project' } })
+      await agentController['stopIdleRuntimes']()
+      expect(stopRuntime).toHaveBeenCalledExactlyOnceWith(runtime.id)
+
+      stopRuntime.mockClear()
+      mocks.sessionGet.mockRejectedValue(new Error('Session unavailable'))
+      await agentController['stopIdleRuntimes']()
+      expect(stopRuntime).not.toHaveBeenCalled()
+    } finally {
+      runtime.directory = directory
+      delete client.listRunningJobs
+      stopRuntime.mockRestore()
+      vi.unstubAllEnvs()
+    }
   })
 
   it('uses the selected model for an existing session with an unavailable previous model', async () => {

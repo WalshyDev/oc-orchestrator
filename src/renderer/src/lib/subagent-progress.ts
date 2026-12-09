@@ -1,3 +1,4 @@
+import { openCodeEventFields, openCodeEventId } from '../../../shared/opencode'
 import type { LiveMessage, LiveMessagePart } from '../hooks/useAgentStore'
 import type { Message } from '../types'
 
@@ -37,10 +38,10 @@ export function mapToolState(
   toolName: string | undefined,
   toolState?: string,
   active = true,
-  childRunning = false
+  backgroundRunning = false
 ): DisplayToolState {
   if (toolState === 'error' || toolState === 'failed') return 'failed'
-  if (childRunning && toolName === 'subagent') return 'running'
+  if (backgroundRunning) return 'running'
   if (toolState === 'completed') return 'completed'
   if (toolName === 'shell' && toolState === 'pending') return 'pending'
   return isSubagentTool(toolName) && !active ? 'failed' : 'running'
@@ -63,6 +64,12 @@ export function getToolMetadataOutput(partState: Record<string, unknown> | undef
   const metadata = partState?.metadata as Record<string, unknown> | undefined
   const output = metadata?.output
   return typeof output === 'string' && output.length > 0 ? output : undefined
+}
+
+export function getToolJobId(toolState: unknown, toolName: unknown): string | undefined {
+  const metadata = openCodeEventFields(openCodeEventFields(toolState)?.metadata)
+  return openCodeEventId(metadata?.jobID)
+    ?? (toolName === 'shell' ? openCodeEventId(metadata?.shellID) : undefined)
 }
 
 export function appendVisibleTextDelta(
@@ -115,6 +122,7 @@ export function mergeLiveMessagePart(existing: LiveMessagePart, next: LiveMessag
   existing.type = next.type
   existing.toolName = next.toolName ?? existing.toolName
   existing.toolInput = next.toolInput ?? existing.toolInput
+  existing.jobId = next.jobId ?? existing.jobId
   existing.synthetic = next.synthetic ?? existing.synthetic
   existing.fileMime = next.fileMime ?? existing.fileMime
   existing.fileUrl = next.fileUrl ?? existing.fileUrl
@@ -156,21 +164,24 @@ export function collectSessionSubtreeIds(
   return result
 }
 
-export function getRunningSubagentParts(
+export function getRunningToolParts(
   messages: readonly LiveMessage[],
-  runningSessions?: ReadonlySet<string>
+  runningSessions?: ReadonlySet<string>,
+  runningJobIds?: ReadonlySet<string>
 ): Set<string> {
+  const parts = new Set<string>()
+  if (!runningSessions?.size && !runningJobIds?.size) return parts
   const latestByChild = new Map<string, string>()
-  if (runningSessions?.size) {
-    for (const message of messages) {
-      for (const part of message.parts) {
-        if (part.toolName === 'subagent' && part.childSessionId && runningSessions.has(part.childSessionId)) {
-          latestByChild.set(part.childSessionId, part.id)
-        }
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.jobId && runningJobIds?.has(part.jobId)) parts.add(part.id)
+      if (part.toolName === 'subagent' && part.childSessionId && runningSessions?.has(part.childSessionId)) {
+        latestByChild.set(part.childSessionId, part.id)
       }
     }
   }
-  return new Set(latestByChild.values())
+  for (const id of latestByChild.values()) parts.add(id)
+  return parts
 }
 
 export function buildChildTranscript(
@@ -178,6 +189,7 @@ export function buildChildTranscript(
   getMessagesForSession: (sessionId: string) => LiveMessage[],
   active = true,
   runningSessions?: ReadonlySet<string>,
+  runningJobIds?: ReadonlySet<string>,
   ancestors: ReadonlySet<string> = new Set()
 ): ChildTranscriptEntry[] {
   if (ancestors.has(sessionId)) return []
@@ -187,7 +199,7 @@ export function buildChildTranscript(
   const entries: ChildTranscriptEntry[] = []
   const messages = getMessagesForSession(sessionId)
   const latestMessage = getActiveAssistantMessage(messages, active)
-  const runningParts = getRunningSubagentParts(messages, runningSessions)
+  const runningParts = getRunningToolParts(messages, runningSessions, runningJobIds)
 
   for (const message of messages) {
     if (message.role !== 'assistant') continue
@@ -222,6 +234,7 @@ export function buildChildTranscript(
                 getMessagesForSession,
                 toolState === 'running',
                 toolState === 'running' ? runningSessions : undefined,
+                toolState === 'running' ? runningJobIds : undefined,
                 nextAncestors
               )
             : undefined

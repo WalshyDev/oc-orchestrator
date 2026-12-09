@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import type { JobInfo } from '@opencode/client'
 import { getChildSessionId, openCodeEventFields, openCodeEventId, type OpenCodeMajor } from '../../../shared/opencode'
 import type { AgentRetry, AgentStatus } from '../types'
 import type {
@@ -36,6 +37,7 @@ import {
   associateChildSessions,
   collectSessionSubtreeIds,
   getActiveAssistantMessage,
+  getToolJobId,
   getToolMetadataOutput,
   isSubagentTool,
   mergeLiveMessagePart,
@@ -309,6 +311,7 @@ export interface LiveMessagePart {
   toolName?: string
   toolState?: string
   toolInput?: string
+  jobId?: string
   fileMime?: string
   fileUrl?: string
   fileName?: string
@@ -619,11 +622,13 @@ const sessionStepDepth = new Map<string, number>()
 // Maps child sessions to the fleet agent that owns their transcript and interrupts
 const childSessionToAgent = new Map<string, string>()
 const childSessions = new Map<string, ChildSessionInfo>()
-const v2SessionActivity = new Map<string, {
-  active: Set<string>
+interface V2Activity<T> {
+  active: Map<string, T>
   eventRevisions: Map<string, number>
   snapshotRevision: number
-}>()
+}
+const v2SessionActivity = new Map<string, V2Activity<string>>()
+const v2JobActivity = new Map<string, V2Activity<JobInfo>>()
 let v2StatusRevision = 0
 const childHydrationRetryAgents = new Set<string>()
 const todoEventRevisions = new Map<string, number>()
@@ -1195,6 +1200,7 @@ function mapHistoricalPart(part: HistoricalMessagePart): LiveMessagePart {
     nextPart.toolName = part.tool
     nextPart.toolState = part.state?.status
     nextPart.toolInput = stringifyToolInput(part.state?.input)
+    nextPart.jobId = getToolJobId(part.state, part.tool)
     nextPart.text = part.text
       ?? part.state?.output
       ?? part.state?.error
@@ -1453,10 +1459,12 @@ function applyChildSessionHydration(result: unknown, parentAgentId: string): voi
 }
 
 async function refetchChildSessions(agentId: string): Promise<void> {
-  const sessionId = state.agents.get(agentId)?.sessionId
-  if (!sessionId || !window.api) return
+  const agent = state.agents.get(agentId)
+  if (!agent || !window.api) return
+  const { sessionId, runtimeId } = agent
   const result = await window.api.getChildSessions(agentId)
-  if (state.agents.get(agentId)?.sessionId !== sessionId || !result.ok || !result.data) return
+  const current = state.agents.get(agentId)
+  if (current?.sessionId !== sessionId || current.runtimeId !== runtimeId || !result.ok || !result.data) return
   applyChildSessionHydration(result.data, agentId)
 }
 
@@ -1558,6 +1566,18 @@ function processEvent(payload: OpenCodeEventPayload): void {
   }
 
   switch (type) {
+    case 'experimental.job.updated': {
+      const job = props.info
+      if (!isJobInfo(job)) break
+      if (job.kind === 'subagent' && owner) {
+        registerChildSession(job.childSessionID, owner.id, job.sessionID)
+      }
+      if (updateV2Activity(v2JobActivity, runtimeId, job.id, job.status === 'running' ? job : undefined)) {
+        if (owner) owner.lastActivityAt = Date.now()
+        emit({ agents: true, messages: true })
+      }
+      break
+    }
     case 'model.updated':
       invalidateProviderCache()
       break
@@ -2103,6 +2123,7 @@ function processEvent(payload: OpenCodeEventPayload): void {
           if (partType === 'tool') {
             existingPart.toolState = getToolState(toolState)
             existingPart.toolInput = stringifyToolInput(toolState?.input)
+            existingPart.jobId = getToolJobId(toolState, part.tool) ?? existingPart.jobId
             existingPart.childSessionId = getChildSessionId(toolState, part.tool) ?? existingPart.childSessionId
           }
           if (partType === 'file') {
@@ -2121,6 +2142,7 @@ function processEvent(payload: OpenCodeEventPayload): void {
             newPart.toolName = part.tool as string | undefined
             newPart.toolState = getToolState(toolState)
             newPart.toolInput = stringifyToolInput(toolState?.input)
+            newPart.jobId = getToolJobId(toolState, part.tool)
             newPart.childSessionId = getChildSessionId(toolState, part.tool)
           }
           if (partType === 'file') {
@@ -2767,6 +2789,7 @@ function handleAgentLaunched(payload: AgentLaunchedPayload): void {
   void ensureProvidersLoaded()
 
   if (window.api) {
+    if (payload.runtimeMajor === 2 && payload.runtimeId) void refetchV2Activity(payload.runtimeId)
     // Fetch historical messages so resumed sessions aren't blank.
     // Fire-and-forget — the initial upsert already emitted.
     void hydrateSessionMessages(payload.id, { limit: RESUME_MESSAGE_LIMIT })
@@ -3069,8 +3092,8 @@ export function resolveServerStatus(
  * - Logs corrections for debugging
  */
 function reconcileStatuses(statuses: AgentStatusesPayload, revision: number): void {
-  const childrenChanged = applyV2ActivitySnapshot(statuses, revision)
-  let changed = childrenChanged
+  const activityChanged = applyV2ActivitySnapshots(statuses, revision)
+  let changed = activityChanged
 
   for (const statusEntry of Object.values(statuses)) {
     const agent = state.agents.get(statusEntry.agentId)
@@ -3109,7 +3132,7 @@ function reconcileStatuses(statuses: AgentStatusesPayload, revision: number): vo
     changed = true
   }
 
-  if (changed) emit({ agents: true, messages: childrenChanged })
+  if (changed) emit({ agents: true, messages: activityChanged })
 }
 
 /**
@@ -3332,63 +3355,137 @@ function associateKnownChildren(parentSessionId: string): void {
   associateChildSessions(taskParts, [...childSessions.values()], parentSessionId)
 }
 
-function updateV2SessionActivity(runtimeId: string, sessionId: string, running: boolean): void {
-  const activity = v2SessionActivity.get(runtimeId) ?? {
-    active: new Set<string>(),
+function isJobInfo(value: unknown): value is JobInfo {
+  const job = openCodeEventFields(value)
+  const time = openCodeEventFields(job?.time)
+  if (!job || !openCodeEventId(job.id) || !openCodeEventId(job.sessionID)
+    || typeof job.status !== 'string' || !['running', 'completed', 'error', 'cancelled'].includes(job.status)
+    || (job.title !== undefined && typeof job.title !== 'string')
+    || typeof time?.started !== 'number'
+    || (time.completed !== undefined && typeof time.completed !== 'number')) return false
+  switch (job.kind) {
+    case 'shell':
+      return !!openCodeEventId(job.shellID) && typeof job.command === 'string'
+    case 'subagent':
+      return !!openCodeEventId(job.childSessionID) && typeof job.agent === 'string' && typeof job.description === 'string'
+    case 'image':
+      return typeof job.path === 'string' && typeof job.model === 'string'
+    case 'video':
+      return typeof job.path === 'string'
+    case 'codemode':
+      return true
+    default:
+      return false
+  }
+}
+
+function sameV2Activity(left: unknown, right: unknown): boolean {
+  return left === right || (typeof left === 'object' && typeof right === 'object'
+    && JSON.stringify(left) === JSON.stringify(right))
+}
+
+function updateV2Activity<T>(
+  runtimes: Map<string, V2Activity<T>>, runtimeId: string, id: string, item: T | undefined
+): boolean {
+  const activity = runtimes.get(runtimeId) ?? {
+    active: new Map<string, T>(),
     eventRevisions: new Map<string, number>(),
     snapshotRevision: 0
   }
-  const changed = activity.active.has(sessionId) !== running
-  if (running) activity.active.add(sessionId)
-  else activity.active.delete(sessionId)
-  activity.eventRevisions.set(sessionId, ++v2StatusRevision)
-  v2SessionActivity.set(runtimeId, activity)
+  const changed = !sameV2Activity(activity.active.get(id), item)
+  if (item === undefined) activity.active.delete(id)
+  else activity.active.set(id, item)
+  activity.eventRevisions.set(id, ++v2StatusRevision)
+  runtimes.set(runtimeId, activity)
+  return changed
+}
+
+function updateV2SessionActivity(runtimeId: string, sessionId: string, running: boolean): void {
+  const changed = updateV2Activity(v2SessionActivity, runtimeId, sessionId, running ? sessionId : undefined)
   if (changed && findAgentByChildSession(sessionId)) {
     bumpParentActivityForChildSession(sessionId)
     emit({ agents: true, messages: true })
   }
 }
 
-function applyV2ActivitySnapshot(statuses: AgentStatusesPayload, revision: number): boolean {
-  let changed = false
-  for (const { agentId, runtimeId, activeSessionIds } of Object.values(statuses)) {
-    if (!runtimeId || !activeSessionIds || state.agents.get(agentId)?.runtimeId !== runtimeId) continue
-    const previous = v2SessionActivity.get(runtimeId)
-    if (previous && previous.snapshotRevision >= revision) continue
+function applyV2ActivitySnapshot<T>(
+  runtimes: Map<string, V2Activity<T>>, runtimeId: string, items: T[], getId: (item: T) => string, revision: number
+): boolean {
+  const previous = runtimes.get(runtimeId)
+  if (previous && previous.snapshotRevision >= revision) return false
 
-    const active = new Set(activeSessionIds)
-    const eventRevisions = previous?.eventRevisions ?? new Map<string, number>()
-    for (const [sessionId, eventRevision] of eventRevisions) {
-      if (eventRevision < revision) {
-        eventRevisions.delete(sessionId)
-      } else if (previous?.active.has(sessionId)) {
-        active.add(sessionId)
-      } else {
-        active.delete(sessionId)
-      }
+  const active = new Map(items.map((item) => [getId(item), item]))
+  const eventRevisions = previous?.eventRevisions ?? new Map<string, number>()
+  // Keep events received while the snapshot request was in flight
+  for (const [id, eventRevision] of eventRevisions) {
+    if (eventRevision < revision) {
+      eventRevisions.delete(id)
+    } else {
+      const item = previous?.active.get(id)
+      if (item === undefined) active.delete(id)
+      else active.set(id, item)
     }
-    if (active.size !== (previous?.active.size ?? 0)
-      || [...active].some((id) => !previous?.active.has(id))) changed = true
-    v2SessionActivity.set(runtimeId, { active, eventRevisions, snapshotRevision: revision })
+  }
+  runtimes.set(runtimeId, { active, eventRevisions, snapshotRevision: revision })
+  return active.size !== (previous?.active.size ?? 0)
+    || [...active].some(([id, item]) => !sameV2Activity(previous?.active.get(id), item))
+}
+
+function applyV2ActivitySnapshots(statuses: AgentStatusesPayload, revision: number): boolean {
+  let changed = false
+  for (const { agentId, runtimeId, activeSessionIds, runningJobs } of Object.values(statuses)) {
+    if (!runtimeId || state.agents.get(agentId)?.runtimeId !== runtimeId) continue
+    if (activeSessionIds && applyV2ActivitySnapshot(v2SessionActivity, runtimeId, activeSessionIds, (id) => id, revision)) {
+      changed = true
+    }
+    if (runningJobs && applyV2ActivitySnapshot(v2JobActivity, runtimeId, runningJobs, ({ id }) => id, revision)) {
+      changed = true
+    }
   }
   return changed
 }
 
-function collectRunningSubagentSessions(): ReadonlySet<string> {
-  const sessions = new Set<string>()
-  for (const [runtimeId, { active }] of v2SessionActivity) {
-    for (const childId of active) {
-      const owner = findAgentByChildSession(childId)
-      if (owner?.runtimeId !== runtimeId || owner.runtimeMajor !== 2 || owner.status === 'disconnected') continue
-      sessions.add(owner.sessionId)
-      let id: string | undefined = childId
-      while (id && !sessions.has(id)) {
-        sessions.add(id)
-        id = childSessions.get(id)?.parentID
-      }
+async function refetchV2Activity(runtimeId: string): Promise<void> {
+  const revision = ++v2StatusRevision
+  const result = await window.api.getStatuses(runtimeId).catch(() => undefined)
+  if (result?.ok && result.data && applyV2ActivitySnapshots(result.data, revision)) {
+    emit({ agents: true, messages: true })
+  }
+}
+
+function collectV2Activity(): {
+  runningSubagentSessions: ReadonlySet<string>
+  backgroundJobsByAgent: ReadonlyMap<string, JobInfo[]>
+} {
+  const runningSubagentSessions = new Set<string>()
+  const backgroundJobsByAgent = new Map<string, JobInfo[]>()
+  const markChildActivity = (sessionId: string, rootSessionId: string) => {
+    runningSubagentSessions.add(rootSessionId)
+    let id: string | undefined = sessionId
+    while (id && !runningSubagentSessions.has(id)) {
+      runningSubagentSessions.add(id)
+      id = childSessions.get(id)?.parentID
     }
   }
-  return sessions
+  for (const [runtimeId, { active }] of v2SessionActivity) {
+    for (const childId of active.keys()) {
+      const owner = findAgentByChildSession(childId)
+      if (owner?.runtimeId !== runtimeId || owner.runtimeMajor !== 2 || owner.status === 'disconnected') continue
+      markChildActivity(childId, owner.sessionId)
+    }
+  }
+  for (const [runtimeId, { active }] of v2JobActivity) {
+    for (const job of active.values()) {
+      const owner = findAgentBySession(job.sessionID) ?? findAgentByChildSession(job.sessionID)
+      if (owner?.runtimeId !== runtimeId || owner.runtimeMajor !== 2 || owner.status === 'disconnected') continue
+      const jobs = backgroundJobsByAgent.get(owner.id) ?? []
+      jobs.push(job)
+      backgroundJobsByAgent.set(owner.id, jobs)
+      if (job.sessionID !== owner.sessionId) markChildActivity(job.sessionID, owner.sessionId)
+      if (job.kind === 'subagent') runningSubagentSessions.add(job.childSessionID)
+    }
+  }
+  return { runningSubagentSessions, backgroundJobsByAgent }
 }
 
 /** Bump lastActivityAt on the parent agent of a sub-agent's child session.
@@ -4066,7 +4163,7 @@ export function useAgentStore(selectedAgentId: string | null = null) {
       }
 
       if (statusesResult.ok && statusesResult.data) {
-        applyV2ActivitySnapshot(statusesResult.data, revision)
+        applyV2ActivitySnapshots(statusesResult.data, revision)
         applyStatuses(statusesResult.data)
         shouldEmit = true
       }
@@ -4166,12 +4263,18 @@ export function useAgentStore(selectedAgentId: string | null = null) {
         emit({ agents: true })
       }),
       window.api.onEventReconnected((data) => {
-        const agentIds = [...state.agents.values()]
+        const agents = [...state.agents.values()]
           .filter((agent) => agent.runtimeId === data.runtimeId)
-          .map((agent) => agent.id)
-        void Promise.all(agentIds.map(refetchTodos)).then((changes) => {
+        void Promise.all(agents.map(({ id }) => refetchTodos(id))).then((changes) => {
           if (!cancelled && changes.some(Boolean)) emit({ todos: true })
         })
+        const v2Agents = agents.filter(({ runtimeMajor }) => runtimeMajor === 2)
+        if (v2Agents.length > 0) {
+          void refetchV2Activity(data.runtimeId)
+          void Promise.all(v2Agents.map(({ id }) => refetchChildSessions(id))).then(() => {
+            if (!cancelled) emit({ messages: true })
+          })
+        }
       }),
       window.api.onEventReconnectFailed((data) => {
         // EventBridge gave up reconnecting to this runtime. This is the
@@ -4196,6 +4299,12 @@ export function useAgentStore(selectedAgentId: string | null = null) {
           state.initializing = false
           emit({ agents: true })
         }
+      }),
+      window.api.onRuntimeStopped(({ id }) => {
+        const revision = ++v2StatusRevision
+        const sessionsChanged = applyV2ActivitySnapshot(v2SessionActivity, id, [], (sessionId) => sessionId, revision)
+        const jobsChanged = applyV2ActivitySnapshot(v2JobActivity, id, [], (job) => job.id, revision)
+        if (sessionsChanged || jobsChanged) emit({ agents: true, messages: true })
       }),
       // Runtime starts can expose new provider data; notify open model pickers
       // to refresh against the latest config instead of staying frozen at boot.
@@ -4382,7 +4491,7 @@ export function useAgentStore(selectedAgentId: string | null = null) {
     () => Array.from(storeState.agents.values()),
     [agentsVersion]
   )
-  const runningSubagentSessions = useMemo(collectRunningSubagentSessions, [agentsVersion, messagesVersion])
+  const { runningSubagentSessions, backgroundJobsByAgent } = useMemo(collectV2Activity, [agentsVersion, messagesVersion])
   const permissions = useMemo(
     () => Array.from(storeState.permissions.values()),
     [permissionsVersion]
@@ -5087,6 +5196,7 @@ export function useAgentStore(selectedAgentId: string | null = null) {
     getTodosForSession,
     getChildSessionActivityAt,
     runningSubagentSessions,
+    backgroundJobsByAgent,
     getFileChangesForSession,
     getEventsForSession,
     getToolCallsForSession,
@@ -5100,7 +5210,7 @@ export function useAgentStore(selectedAgentId: string | null = null) {
     abortAgent, removeAgent, renameAgent, setAgentModel,
     toggleLabel, clearLabels, setPrUrl,
     dismissAgentError, compactSession, selectDirectory,
-    getMessagesForSession, getTodosForSession, getChildSessionActivityAt, runningSubagentSessions, getFileChangesForSession,
+    getMessagesForSession, getTodosForSession, getChildSessionActivityAt, runningSubagentSessions, backgroundJobsByAgent, getFileChangesForSession,
     getEventsForSession, getToolCallsForSession,
     hydrateFileChangesFromGit
   ])
