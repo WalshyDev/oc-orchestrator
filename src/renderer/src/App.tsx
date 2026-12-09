@@ -25,6 +25,7 @@ import {
   buildChildTranscript,
   getActiveAssistantMessage,
   getLatestChildActivityAt,
+  getRunningSubagentParts,
   mapToolState,
   orderTranscriptByActivity
 } from './lib/subagent-progress'
@@ -183,6 +184,7 @@ export function App() {
   }, [])
 
   const store = useAgentStore(selectedAgentId)
+  const { runningSubagentSessions } = store
   const { allLabels, createLabel, deleteLabel } = useCustomLabels()
 
   // Destructure stable callbacks (all use useCallback(fn, [])) to avoid
@@ -214,6 +216,8 @@ export function App() {
     compactSession: storeCompactSession
   } = store
 
+  const selectedRuntimeId = store.agents.find((agent) => agent.id === selectedAgentId)?.runtimeId
+
   useEffect(() => {
     if (!selectedAgentId) {
       setAgentCommands([])
@@ -222,10 +226,12 @@ export function App() {
     }
 
     let cancelled = false
+    let latestCommandRequest = 0
 
     const fetchCommands = async (): Promise<void> => {
+      const request = ++latestCommandRequest
       const commands = await listCommands(selectedAgentId)
-      if (cancelled) return
+      if (cancelled || request !== latestCommandRequest) return
 
       const builtInCommands: ChatCommand[] = [
         { command: '/new', description: 'Reset conversation — start a fresh session with clean context' },
@@ -256,11 +262,17 @@ export function App() {
       setAgentConfigs(configs ?? [])
     }
 
+    const unsubscribe = window.api.onEvent(({ runtimeId, event }) => {
+      if (runtimeId === selectedRuntimeId && event.type === 'command.updated') void fetchCommands()
+    })
     void fetchCommands()
     void fetchAgentConfigs()
 
-    return () => { cancelled = true }
-  }, [selectedAgentId, listCommands, listAgentConfigs])
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [selectedAgentId, selectedRuntimeId, listCommands, listAgentConfigs])
 
   // ── Fetch commands & agent configs for the launch modal from any available runtime ──
   useEffect(() => {
@@ -392,7 +404,9 @@ export function App() {
       // is whatever it is (often 'idle' once compaction is queued), but the
       // more useful thing to show is what the agent is actually doing. We also
       // swap the task summary so the fleet table doesn't show a stale prompt.
-      const displayStatus = agent.compacting ? 'compacting' : agent.status
+      const backgroundOnly = agent.status === 'idle' && runningSubagentSessions.has(agent.sessionId)
+      let displayStatus = agent.compacting ? 'compacting' : agent.status
+      if (backgroundOnly && !agent.compacting) displayStatus = 'running'
       const displayTaskSummary = agent.compacting ? 'Compacting session…' : agent.taskSummary
 
       return {
@@ -407,6 +421,7 @@ export function App() {
         workspaceName: agent.workspaceName,
         taskSummary: displayTaskSummary,
         status: displayStatus,
+        sessionStatus: backgroundOnly && !agent.compacting ? agent.status : undefined,
         labelIds: agent.labelIds,
         model: agent.model,
         configuredModel: agent.configuredModel,
@@ -434,7 +449,7 @@ export function App() {
         pending: agent.pending
       }
     })
-  }, [store.agents, tick, getMessagesForSession, getTodosForSession])
+  }, [store.agents, tick, getMessagesForSession, getTodosForSession, runningSubagentSessions])
 
   // ── Convert live permissions + needs_input agents to Interrupt shape ──
   const liveInterrupts: Interrupt[] = useMemo(() => {
@@ -604,6 +619,7 @@ export function App() {
       && liveAgent.status !== 'errored'
       && liveAgent.status !== 'disconnected'
     const activeAssistantMessage = getActiveAssistantMessage(liveMessages, sessionActive)
+    const runningParts = getRunningSubagentParts(liveMessages, runningSubagentSessions)
     const transcriptItems: Message[] = []
     let pendingToolCalls: ToolCall[] = []
     let pendingToolAnchor: LiveMessage | undefined
@@ -640,7 +656,7 @@ export function App() {
             }
             break
           case 'tool': {
-            const toolState = mapToolState(part.toolName, part.toolState, messageActive)
+            const toolState = mapToolState(part.toolName, part.toolState, messageActive, runningParts.has(part.id))
             toolCalls.push({
               id: part.id,
               name: part.toolName ?? 'unknown',
@@ -660,7 +676,12 @@ export function App() {
                   )
                 : undefined,
               childTranscript: part.childSessionId
-                ? buildChildTranscript(part.childSessionId, getMessagesForSession, toolState === 'running')
+                ? buildChildTranscript(
+                    part.childSessionId,
+                    getMessagesForSession,
+                    toolState === 'running',
+                    toolState === 'running' ? runningSubagentSessions : undefined
+                  )
                 : undefined
             })
             break
@@ -741,7 +762,7 @@ export function App() {
     }
 
     return orderTranscriptByActivity(transcriptItems)
-  }, [selectedAgent, store.agents, getMessagesForSession, getChildSessionActivityAt])
+  }, [selectedAgent, store.agents, getMessagesForSession, getChildSessionActivityAt, runningSubagentSessions])
 
   // ── File changes for selected agent ──
   const selectedFiles: FileChange[] = useMemo(() => {
@@ -1522,12 +1543,11 @@ Then give me a brief summary of what the previous session was working on and whe
   // ── Keyboard navigation ──
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
+      if (mcpAgentId || workspaceAgentId) return
+
       // Don't intercept when typing in an input
       const target = event.target as HTMLElement
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return
-
-      // Workspace view owns its own keyboard; don't fight it.
-      if (workspaceAgentId) return
 
       // Cmd+K -> command palette
       if (event.key === 'k' && (event.metaKey || event.ctrlKey)) {
@@ -1662,7 +1682,7 @@ Then give me a brief summary of what the previous session was working on and whe
         return
       }
     },
-    [filteredAgents, selectableAgents, selectedAgentId, showLaunchModal, showSettings, showCommandPalette, showSessionBrowser, workspaceAgentId, findPermissionForAgent, store, handleQuickLaunch]
+    [filteredAgents, selectableAgents, selectedAgentId, showLaunchModal, showSettings, showCommandPalette, showSessionBrowser, mcpAgentId, workspaceAgentId, findPermissionForAgent, store, handleQuickLaunch]
   )
 
   useEffect(() => {

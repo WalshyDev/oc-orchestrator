@@ -66,7 +66,7 @@ import { AgentDiagnostics } from './AgentDiagnostics'
 import { SelectField } from './SelectField'
 import { ModelSelectField } from './ModelSelectField'
 import { findLastTranscriptMessageId } from '../lib/last-message'
-import type { ChildTranscriptEntry } from '../lib/subagent-progress'
+import { isSubagentTool, type ChildTranscriptEntry } from '../lib/subagent-progress'
 import { formatResponseMetadata } from '../lib/transcript-metadata'
 import { ToolCallHeader } from './ToolCallHeader'
 
@@ -1419,7 +1419,8 @@ export const DetailDrawer = memo(function DetailDrawer({
             {/* Primary action button sits directly below the scroll region so
                 it's always visible, no matter how tall the content is above. */}
             {(() => {
-              const isRunningLike = agent.status === 'running' || agent.status === 'needs_approval' || agent.status === 'needs_input' || agent.status === 'stopping'
+              const status = agent.sessionStatus ?? agent.status
+              const isRunningLike = status === 'running' || status === 'needs_approval' || status === 'needs_input' || status === 'stopping'
 
               if (onAbort && isRunningLike) {
                 return (
@@ -2055,7 +2056,7 @@ function AgentConfigPanel({
 type MessageRefCallback = (id: string, node: HTMLElement | null) => void
 
 function AgentActivity({ agent, messages }: { agent: AgentRuntime; messages: Message[] }) {
-  if (agent.status !== 'running') return null
+  if ((agent.sessionStatus ?? agent.status) !== 'running') return null
 
   let hasRunningTool = false
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -2300,6 +2301,7 @@ function summarizeToolInput(name: string, input: string | undefined): string | u
           : undefined
 
       case 'task':
+      case 'subagent':
         return parsed.description ?? undefined
 
       case 'todowrite':
@@ -2450,7 +2452,7 @@ export const ToolGroupBubble = memo(function ToolGroupBubble({
                       </pre>
                     )}
                     {/* Show live subagent progress before its final output */}
-                    {tool.name === 'task' && (tool.state === 'running' || tool.childTranscript?.length) && (
+                    {isSubagentTool(tool.name) && (tool.state === 'running' || !!tool.childTranscript?.length) && (
                       <div className="mt-2">
                         <CollapsibleSubagentProgress tool={tool} verbosity={verbosity} />
                       </div>

@@ -311,6 +311,8 @@ export type ListAgentsPayload = AgentLaunchedPayload[]
 
 export type AgentStatusesPayload = Record<string, {
   agentId: string
+  runtimeId?: string
+  activeSessionIds?: string[]
   status: {
     type: string
     attempt?: number

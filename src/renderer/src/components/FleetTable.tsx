@@ -1202,7 +1202,8 @@ function ContextMenu({
     }
   }, [posX, posY])
 
-  const isRunning = agent.status === 'running' || agent.status === 'needs_approval' || agent.status === 'needs_input'
+  const status = agent.sessionStatus ?? agent.status
+  const isRunning = status === 'running' || status === 'needs_approval' || status === 'needs_input'
   const isStopping = agent.status === 'stopping'
 
   const itemClass = 'flex items-center gap-2 w-full px-2.5 py-1.5 text-[11px] text-kumo-default rounded hover:bg-kumo-fill transition-colors text-left'
@@ -1731,7 +1732,8 @@ function RowActions({
 }) {
   const buttonBase = 'w-6 h-6 flex items-center justify-center bg-kumo-fill border border-kumo-line rounded text-kumo-subtle hover:bg-kumo-fill-hover hover:text-kumo-default transition-colors cursor-pointer'
   const destructiveButton = 'w-6 h-6 flex items-center justify-center bg-kumo-danger/10 border border-kumo-danger/20 rounded text-kumo-danger hover:bg-kumo-danger/20 transition-colors cursor-pointer'
-  const isStoppable = agent.status === 'running' || agent.status === 'needs_input' || agent.status === 'needs_approval' || agent.status === 'stopping'
+  const status = agent.sessionStatus ?? agent.status
+  const isStoppable = status === 'running' || status === 'needs_input' || status === 'needs_approval' || status === 'stopping'
   const isStopping = agent.status === 'stopping'
 
   // Context action slot — mutually exclusive statuses, always reserves space
@@ -1740,7 +1742,7 @@ function RowActions({
     contextAction = { title: 'Approve', icon: <Check size={12} weight="bold" />, handler: onApprove }
   } else if (agent.status === 'needs_input') {
     contextAction = { title: 'Reply', icon: <PencilSimple size={12} weight="bold" />, handler: onReply }
-  } else if (agent.status === 'running') {
+  } else if (status === 'running') {
     contextAction = { title: 'Pause', icon: <Pause size={12} weight="bold" />, handler: onStop }
   }
 

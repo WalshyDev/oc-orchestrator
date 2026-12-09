@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
 import { X, CircleNotch, Plug, PlugsConnected, Warning, Lock } from '@phosphor-icons/react'
 
 interface McpServerInfo {
@@ -36,6 +36,14 @@ export function McpModal({ agentId, onClose }: McpModalProps) {
   const [error, setError] = useState<string | null>(null)
   const [toggling, setToggling] = useState<string | null>(null)
   const signIn = useRef<AbortController | null>(null)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
 
   const fetchStatus = useCallback(async (signal?: AbortSignal, { background = false } = {}) => {
     if (!background) {
@@ -102,7 +110,7 @@ export function McpModal({ agentId, onClose }: McpModalProps) {
       }
       if (controller?.signal.aborted) return
       if (!result.ok) throw new Error(result.error ?? `Could not update ${server.name}.`)
-      await fetchStatus(controller?.signal)
+      await fetchStatus(controller?.signal, { background: true })
     } catch (error) {
       if (!controller?.signal.aborted) setError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -114,10 +122,18 @@ export function McpModal({ agentId, onClose }: McpModalProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60" onClick={onClose}>
+    <dialog
+      ref={dialogRef}
+      aria-label="MCP Servers"
+      className="fixed inset-0 size-full max-h-none max-w-none items-center justify-center bg-transparent text-kumo-default open:flex backdrop:bg-black/60"
+      onClick={(event) => { if (event.target === event.currentTarget) onClose() }}
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
+    >
       <div
         className="w-[480px] max-h-[70vh] bg-kumo-elevated border border-kumo-line rounded-xl shadow-2xl flex flex-col"
-        onClick={(event) => event.stopPropagation()}
       >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-kumo-line">
@@ -130,6 +146,7 @@ export function McpModal({ agentId, onClose }: McpModalProps) {
             )}
           </div>
           <button
+            aria-label="Close MCP Servers"
             onClick={onClose}
             className="w-7 h-7 flex items-center justify-center rounded-md border border-kumo-line text-kumo-subtle hover:text-kumo-default hover:bg-kumo-fill transition-colors"
           >
@@ -225,6 +242,6 @@ export function McpModal({ agentId, onClose }: McpModalProps) {
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   )
 }

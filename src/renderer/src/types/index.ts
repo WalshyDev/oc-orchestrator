@@ -85,6 +85,7 @@ export interface AgentRuntime {
   workspaceName: string
   taskSummary: string
   status: AgentStatus
+  sessionStatus?: AgentStatus
   labelIds: string[]
   model: string
   configuredModel?: string

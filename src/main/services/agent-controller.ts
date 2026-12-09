@@ -1,7 +1,7 @@
 import { BrowserWindow } from 'electron'
 import { realpathSync } from 'node:fs'
-import type { TextPartInput, FilePartInput } from '@opencode-ai/sdk/v2/client'
-import { openCodeEventFields, openCodeEventId, type OpenCodeMajor } from '../../shared/opencode'
+import type { TextPartInput, FilePartInput, SessionStatus } from '@opencode-ai/sdk/v2/client'
+import { getChildSessionId, openCodeEventFields, openCodeEventId, type OpenCodeMajor } from '../../shared/opencode'
 import type { RuntimeClient, RuntimeRequestOptions, RuntimeSession } from './runtime-client'
 import { buildSessionOwnerIndex, collectChildSessionTranscripts, dropSettledToolRequests, groupRequestsByOwner } from './child-session-hydration'
 import { runtimeManager, type RuntimeInfo } from './runtime-manager'
@@ -138,6 +138,13 @@ interface HistoricalMessagePart {
 interface HistoricalSessionMessage {
   info: HistoricalMessageInfo
   parts: HistoricalMessagePart[]
+}
+
+interface AgentSessionStatus {
+  agentId: string
+  status: SessionStatus
+  runtimeId?: string
+  activeSessionIds?: string[]
 }
 
 const IMPORT_SEED_MAX_BYTES = 50 * 1024
@@ -1368,8 +1375,8 @@ class AgentController {
   /**
    * Fetch session status for all active agents.
    */
-  async getSessionStatuses(): Promise<Record<string, { agentId: string; status: unknown }>> {
-    const statuses: Record<string, { agentId: string; status: unknown }> = {}
+  async getSessionStatuses(): Promise<Record<string, AgentSessionStatus>> {
+    const statuses: Record<string, AgentSessionStatus> = {}
 
     // Group agents by runtime
     const byRuntime = new Map<string, AgentHandle[]>()
@@ -1391,13 +1398,15 @@ class AgentController {
         })
 
         if (result.data) {
-          const sessionStatuses = result.data as Record<string, { type: string }>
+          const sessionStatuses = result.data
+          const activeSessionIds = runtime.major === 2 ? Object.keys(sessionStatuses) : undefined
           for (const handle of handles) {
             if (handle.runtimeId !== runtimeId) continue
             this.releaseIdleTransientTurn(handle.sessionId, sessionStatuses, awaitingIdleTokens.get(handle.sessionId))
             statuses[handle.sessionId] = {
               agentId: handle.id,
-              status: sessionStatuses[handle.sessionId] ?? { type: 'idle' }
+              status: sessionStatuses[handle.sessionId] ?? { type: 'idle' },
+              ...(activeSessionIds && { runtimeId, activeSessionIds })
             }
           }
         }
@@ -2076,9 +2085,7 @@ class AgentController {
       this.syncModelFromUserMessage(sessionId, nested)
     }
     if (event.type === 'message.part.updated') {
-      const state = openCodeEventFields(nested?.state)
-      const metadata = openCodeEventFields(state?.metadata)
-      const childSessionId = openCodeEventId(metadata?.sessionId)
+      const childSessionId = getChildSessionId(nested?.state, nested?.tool)
       if (childSessionId) this.sessionParents.set(childSessionId, sessionId)
     }
 

@@ -153,3 +153,92 @@ it('loads a restored agent transcript on selection after the first history read 
     vi.unstubAllGlobals()
   }
 })
+
+it('recovers nested OpenCode 2 activity from status snapshots and newer events', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  const api = createDemoApi()
+  const parent = {
+    id: 'parent-agent', sessionId: 'parent-session', runtimeId: 'v2-runtime', runtimeMajor: 2 as const,
+    title: 'Parent', directory: '/tmp/project', projectName: 'Project', prompt: ''
+  }
+  const childId = 'child-session'
+  const grandchildId = 'grandchild-session'
+  const snapshot = (activeSessionIds: string[]) => ({
+    ok: true as const,
+    data: {
+      [parent.sessionId]: {
+        agentId: parent.id, runtimeId: parent.runtimeId, activeSessionIds, status: { type: 'idle' }
+      }
+    }
+  })
+  api.listAgents = async () => ({ ok: true, data: [parent] })
+  const getStatuses = vi.fn<typeof api.getStatuses>().mockResolvedValue(snapshot([grandchildId]))
+  api.getStatuses = getStatuses
+  api.getMessages = async () => ({ ok: true, data: [] })
+  api.getProviders = async () => ({ ok: true, data: { providers: [] } })
+  api.listAllProviders = async () => ({ ok: true, data: { providers: [] } })
+  api.getChildSessions = async () => ({
+    ok: true,
+    data: {
+      sessions: [
+        { info: { id: childId, parentID: parent.sessionId }, messages: [] },
+        { info: { id: grandchildId, parentID: childId }, messages: [] }
+      ],
+      complete: true
+    }
+  })
+  let onEvent: (payload: OpenCodeEventPayload) => void = () => {}
+  api.onEvent = (listener) => {
+    onEvent = listener
+    return () => {}
+  }
+  const previousApi = window.api
+  window.api = api
+  let store: ReturnType<typeof useAgentStore>
+  function Probe() {
+    store = useAgentStore()
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  const pollStatuses = () => act(async () => vi.advanceTimersByTimeAsync(30_000))
+  const assertActivity = (running: boolean) => {
+    expect(store!.agents.find(({ id }) => id === parent.id)?.status).toBe('idle')
+    expect(store!.runningSubagentSessions).toEqual(new Set(running ? [parent.sessionId, childId, grandchildId] : []))
+  }
+
+  try {
+    await act(async () => root.render(createElement(Probe)))
+    assertActivity(true)
+
+    const missed = Promise.withResolvers<Awaited<ReturnType<typeof getStatuses>>>()
+    getStatuses.mockReturnValueOnce(missed.promise)
+    await pollStatuses()
+    await act(async () => onEvent({
+      runtimeId: parent.runtimeId, directory: parent.directory,
+      event: { type: 'session.idle', properties: { sessionID: childId } }
+    }))
+    await act(async () => missed.resolve(snapshot([])))
+    assertActivity(false)
+
+    getStatuses.mockResolvedValueOnce(snapshot([grandchildId]))
+    await pollStatuses()
+    assertActivity(true)
+
+    const stale = Promise.withResolvers<Awaited<ReturnType<typeof getStatuses>>>()
+    getStatuses.mockReturnValueOnce(stale.promise)
+    await pollStatuses()
+    await act(async () => onEvent({
+      runtimeId: parent.runtimeId, directory: parent.directory,
+      event: { type: 'session.idle', properties: { sessionID: grandchildId } }
+    }))
+    assertActivity(false)
+    await act(async () => stale.resolve(snapshot([grandchildId])))
+    assertActivity(false)
+  } finally {
+    await act(async () => root.unmount())
+    window.api = previousApi
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})

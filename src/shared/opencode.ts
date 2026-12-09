@@ -12,3 +12,9 @@ export function openCodeEventFields(value: unknown): Record<string, unknown> | u
 export function openCodeEventId(value: unknown): string | undefined {
   return typeof value === 'string' && value ? value : undefined
 }
+
+export function getChildSessionId(toolState: unknown, toolName?: unknown): string | undefined {
+  const metadata = openCodeEventFields(openCodeEventFields(toolState)?.metadata)
+  return openCodeEventId(metadata?.sessionId)
+    ?? (toolName === 'subagent' ? openCodeEventId(metadata?.sessionID) : undefined)
+}

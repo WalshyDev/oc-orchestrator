@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { getChildSessionId } from '../shared/opencode'
 import { MessageBubble, ToolGroupBubble } from '../renderer/src/components/DetailDrawer'
 import { SubagentProgress } from '../renderer/src/components/SubagentProgress'
 import {
@@ -20,7 +21,6 @@ import {
   buildChildTranscript,
   getActiveAssistantMessage,
   getLatestChildActivityAt,
-  getChildSessionId,
   getToolMetadataOutput,
   mapToolState,
   collectSessionSubtreeIds,
@@ -64,6 +64,7 @@ describe('subagent progress', () => {
     }
 
     expect(getChildSessionId(state)).toBe('child')
+    expect(getChildSessionId({ metadata: { sessionID: 'child-v2' } }, 'subagent')).toBe('child-v2')
     expect(getToolMetadataOutput(state)).toBe('live command output')
   })
 
@@ -374,6 +375,35 @@ describe('subagent progress', () => {
       (sessionId) => messages.get(sessionId) ?? [],
       (sessionId) => sessionId === 'child' ? 4 : undefined
     )).toBe(4)
+  })
+
+  it('shows the latest OpenCode 2 call as running while its child is active', () => {
+    const messages = new Map<string, LiveMessage[]>([
+      ['parent', [
+        assistantMessage('parent', [{
+          id: 'launch', type: 'tool', toolName: 'subagent', toolState: 'completed', childSessionId: 'child'
+        }]),
+        assistantMessage('parent', [{
+          id: 'follow-up', type: 'tool', toolName: 'subagent', toolState: 'completed', childSessionId: 'child'
+        }], 2)
+      ]],
+      ['child', [assistantMessage('child', [{
+        id: 'nested', type: 'tool', toolName: 'subagent', toolState: 'completed', childSessionId: 'grandchild'
+      }])]],
+      ['grandchild', [assistantMessage('grandchild', [{ id: 'reply', type: 'text', text: 'Still working' }])]]
+    ])
+    const getMessages = (sessionId: string) => messages.get(sessionId) ?? []
+
+    const [launch, followUp] = buildChildTranscript('parent', getMessages, false, new Set(['child', 'grandchild']))
+    expect(launch.toolState).toBe('completed')
+    expect(followUp).toMatchObject({
+      toolState: 'running',
+      childTranscript: [{ toolState: 'running', childTranscript: [{ label: 'Still working' }] }]
+    })
+    expect(renderToStaticMarkup(createElement(SubagentProgress, {
+      entries: [followUp], state: 'running'
+    }))).toContain('Still working')
+    expect(buildChildTranscript('parent', getMessages, false)[1].toolState).toBe('completed')
   })
 
   it('moves running subagents by activity without moving completed tasks past later output', () => {

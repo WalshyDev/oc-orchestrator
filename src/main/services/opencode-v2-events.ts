@@ -104,11 +104,13 @@ export function v2Message(sessionID: string, message: SessionMessageInfo): Runti
 
   const { providerID, modelID } = v2Model(message.model)
   const ordinals = { text: 0, reasoning: 0 }
+  // An interrupted step stays in the transcript. Execution failures arrive separately
+  const error = message.error?.type === 'aborted' ? undefined : message.error
   return {
     info: {
       id: messageID, sessionID, role: 'assistant', time, agent: message.agent, providerID, modelID,
       model: v2Model(message.model), finish: message.finish, cost: message.cost, tokens: message.tokens,
-      error: message.error && v2Error(message.error)
+      error: error && v2Error(error)
     },
     parts: message.content.map((content): RuntimePart => {
       if (content.type === 'tool') return v2Tool(sessionID, messageID, content)
@@ -253,6 +255,7 @@ export async function* v2Events(
       case 'permission.replied':
       case 'server.connected':
       case 'model.updated':
+      case 'command.updated':
         yield event(item.type, item.data)
         break
       case 'session.execution.started':
@@ -314,7 +317,8 @@ export async function* v2Events(
         const { sessionID, assistantMessageID, id } = item.data
         const key = partKey(assistantMessageID, 'tool', id)
         let part = tools.get(key)
-        if (!part && item.type === 'session.tool.progress' && typeof item.data.metadata.shellID !== 'string') break
+        if (!part && item.type === 'session.tool.progress'
+          && typeof item.data.metadata.shellID !== 'string' && typeof item.data.metadata.sessionID !== 'string') break
         if (!part) {
           const message = await readMessage(sessionID, assistantMessageID)
           part = message?.parts.find((candidate): candidate is RuntimeToolPart => candidate.type === 'tool' && candidate.callID === id)
