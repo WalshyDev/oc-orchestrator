@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { createServer, type ServerResponse } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -386,5 +387,39 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
     expect(agentController.getAgent(remaining.id)).toMatchObject({ sessionId: remaining.sessionId, runtimeMajor: 1 })
     const restored = runtimeManager.getRuntime(agentController.getAgent(agentId)!.runtimeId)!
     expect(await hasAnswer(restored.client, sessionId, 'RESUME_OK')).toBe(true)
+  })
+
+  it('limits import history to the selected project or folder', { timeout: 120_000 }, async () => {
+    const versions = process.env.OPENCODE_V2_PATH ? [1, 2] as const : [undefined]
+    for (const version of versions) {
+      const workspace = mkdtempSync(join(root, 'import-'))
+      const project = join(workspace, 'project')
+      const worktree = join(workspace, 'worktree')
+      const folder = join(workspace, 'folder')
+      const nestedFolder = join(folder, 'nested')
+      mkdirSync(project)
+      mkdirSync(nestedFolder, { recursive: true })
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'pipe' })
+      git('init')
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', `Import fixture ${version ?? 'default'}`)
+      git('worktree', 'add', '--detach', worktree)
+
+      const { client } = await runtimeManager.ensureRuntime(project, version)
+      const create = async (directory: string, title: string) =>
+        (await client.session.create({ directory, title }, { throwOnError: true })).data!.id
+      const projectSession = await create(project, 'Project history')
+      const worktreeSession = await create(worktree, 'Worktree history')
+      const folderSession = await create(folder, 'Folder history')
+      for (let index = 0; index < 101; index++) {
+        await create(nestedFolder, `Nested folder history ${index}`)
+      }
+      git('worktree', 'remove', worktree)
+
+      const projectHistory = await agentController.listSessionsByProject(project, version)
+      expect(new Map(projectHistory.map(({ id, directory }) => [id, directory]))).toEqual(new Map([
+        [projectSession, project], [worktreeSession, worktree]
+      ]))
+      expect(await agentController.listSessionsByProject(folder, version)).toMatchObject([{ id: folderSession, directory: folder }])
+    }
   })
 })

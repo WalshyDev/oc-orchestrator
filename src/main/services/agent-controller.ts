@@ -1609,32 +1609,26 @@ class AgentController {
   }
 
   /**
-   * List all root sessions for a project directory (across all worktrees).
-   * Uses session.list without a directory filter, then excludes active
-   * and subagent sessions.
+   * List importable root sessions across a Git project's worktrees or from a single folder.
    */
   async listSessionsByProject(projectDirectory: string, runtimeMajor?: OpenCodeMajor): Promise<SessionListEntry[]> {
     const runtime = await this.ensureBridgeForDirectory(projectDirectory, runtimeMajor)
     runtimeManager.touchRuntimeActivity(runtime.id)
 
-    const result = await runtime.client.session.list({
-      roots: true,
-      limit: 100
-    })
+    const { session: sessionClient } = runtime.client
+    const isGitRepo = workspaceManager.isGitRepo(projectDirectory)
+    const directory = isGitRepo ? undefined : realpathSync(projectDirectory)
+    const limit = 100
+    // OpenCode 1 scopes the list to the runtime's project when the directory is omitted
+    const result = isGitRepo && sessionClient.listByProject
+      ? await sessionClient.listByProject({ directory: projectDirectory, limit }, { signal: AbortSignal.timeout(10_000) })
+      : await sessionClient.list({ directory, roots: true, limit }, { signal: AbortSignal.timeout(10_000) })
 
     if (!result.data) return []
 
-    const sessions = result.data as Array<{
-      id: string
-      title?: string
-      directory?: string
-      parentID?: string
-      time?: { created?: number; updated?: number }
-    }>
-
     const activeSessionIds = this.getActiveSessionIds()
 
-    return sessions
+    return result.data
       .filter((session) => !activeSessionIds.has(session.id) && !session.parentID)
       .map((session) => ({
         id: session.id,
