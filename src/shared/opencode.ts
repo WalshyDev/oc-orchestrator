@@ -1,4 +1,5 @@
 export type OpenCodeMajor = 1 | 2
+export const SHELL_OUTPUT_LIMIT = 16_384
 
 export interface OpenCodeInstallation {
   major: OpenCodeMajor

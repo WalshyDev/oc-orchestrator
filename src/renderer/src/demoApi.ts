@@ -335,6 +335,7 @@ export function createDemoApi(): OrchestratorApi {
     removeAgent: noop,
     resetSession: noop,
     getMessages: (agentId: string) => ok(makeDemoMessages(agentId)),
+    getBackgroundShellOutput: async () => ({ ok: true }),
     getTodos: () => ok([]),
     getChildSessions: (agentId: string) => ok({ sessions: makeDemoChildSessions(agentId), complete: true }),
     listCommands: () => ok([]),

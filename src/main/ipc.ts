@@ -442,6 +442,16 @@ export function registerIpcHandlers(): void {
     }
   })
 
+  ipcMain.handle('agent:get-background-shell-output', async (_event, agentId: string, shellID: string, cursor: number) => {
+    try {
+      const output = await agentController.getBackgroundShellOutput(agentId, shellID, cursor)
+      return { ok: true, data: output }
+    } catch (error) {
+      logIpcError('agent:get-background-shell-output', error)
+      return { ok: false, error: String(error) }
+    }
+  })
+
   ipcMain.handle('agent:get-todos', async (_event, agentId: string) => {
     try {
       const todos = await agentController.getTodos(agentId)

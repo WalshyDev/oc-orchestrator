@@ -14,7 +14,7 @@ import { getForkedTitle } from '../../shared/project'
 import type { OpenCodeMajor } from '../../shared/opencode'
 import { McpModal } from './components/McpModal'
 import { WorkspaceView } from './components/WorkspaceView'
-import { formatModelName, useAgentStore, setViewedAgentId, type LiveAgent, type LiveMessage } from './hooks/useAgentStore'
+import { formatModelName, useAgentStore, setViewedAgentId, type LiveAgent, type LiveMessage, type LiveMessagePart } from './hooks/useAgentStore'
 import { useCustomLabels } from './hooks/useCustomLabels'
 import { type AgentRuntime, type Interrupt, type Message, type ColumnKey, type ColumnWidths, type SortDirection, loadColumnVisibility, saveColumnVisibility, loadColumnWidths, saveColumnWidths, loadSort, saveSort, compareStatusPriority, getDisplayedModel } from './types'
 import type { FileChange } from './components/FilesChanged'
@@ -32,6 +32,7 @@ import {
 import { extractLastAssistantMessage } from './lib/last-message'
 import { getCurrentTaskProgress } from './lib/task-progress'
 import { buildToolGroupMessage } from './lib/transcript-metadata'
+import { backgroundJobMessage, withBackgroundJobs } from './lib/background-jobs'
 import { OPTIMISTIC_PREFIX } from './lib/optimistic-message'
 import type { MessageAttachment } from './types/api'
 
@@ -616,17 +617,61 @@ export function App() {
     const liveAgent = store.agents.find((agent) => agent.id === selectedAgent.id)
     if (!liveAgent) return []
 
-    const liveMessages = getMessagesForSession(liveAgent.sessionId)
+    const backgroundJobs = selectedAgent.backgroundJobs ?? []
+    const transcriptBySession = new Map<string, LiveMessage[]>()
+    const getTranscriptMessages = (sessionId: string) => {
+      const existing = transcriptBySession.get(sessionId)
+      if (existing) return existing
+      const messages = getMessagesForSession(sessionId)
+      const transcript = liveAgent.runtimeMajor === 2
+        ? withBackgroundJobs(messages, backgroundJobs.filter((job) => job.sessionID === sessionId), liveAgent.id)
+        : messages
+      transcriptBySession.set(sessionId, transcript)
+      return transcript
+    }
+
+    const liveMessages = getTranscriptMessages(liveAgent.sessionId)
     const sessionActive = liveAgent.status !== 'idle'
       && liveAgent.status !== 'completed'
       && liveAgent.status !== 'errored'
       && liveAgent.status !== 'disconnected'
     const activeAssistantMessage = getActiveAssistantMessage(liveMessages, sessionActive)
-    const runningJobIds = new Set(selectedAgent.backgroundJobs?.map((job) => job.kind === 'shell' ? job.shellID : job.id))
+    const runningJobIds = new Set(backgroundJobs.map((job) => job.kind === 'shell' ? job.shellID : job.id))
     const runningParts = getRunningToolParts(liveMessages, runningSubagentSessions, runningJobIds)
     const transcriptItems: Message[] = []
     let pendingToolCalls: ToolCall[] = []
     let pendingToolAnchor: LiveMessage | undefined
+
+    const buildToolCall = (msg: LiveMessage, part: LiveMessagePart, messageActive: boolean, backgroundRunning: boolean): ToolCall => {
+      const state = mapToolState(part.toolName, part.toolState, messageActive, backgroundRunning)
+      const childSessionId = part.childSessionId
+      return {
+        id: part.id,
+        name: part.toolName ?? 'unknown',
+        state,
+        input: part.toolInput,
+        output: part.text,
+        summary: part.toolTitle,
+        backgroundShell: part.backgroundShell,
+        model: msg.modelId ? formatModelName(msg.modelId) : undefined,
+        providerID: msg.providerID,
+        variant: msg.variant,
+        timestamp: msg.createdAt,
+        childSessionId,
+        childActivityAt: childSessionId
+          ? getLatestChildActivityAt(childSessionId, getMessagesForSession, getChildSessionActivityAt)
+          : undefined,
+        childTranscript: childSessionId
+          ? buildChildTranscript(
+              childSessionId,
+              getTranscriptMessages,
+              state === 'running',
+              state === 'running' ? runningSubagentSessions : undefined,
+              state === 'running' ? runningJobIds : undefined
+            )
+          : undefined
+      }
+    }
 
     const flushPendingToolCalls = () => {
       if (pendingToolCalls.length === 0 || !pendingToolAnchor) return
@@ -659,38 +704,9 @@ export function App() {
               textParts.push(part.text)
             }
             break
-          case 'tool': {
-            const toolState = mapToolState(part.toolName, part.toolState, messageActive, runningParts.has(part.id))
-            toolCalls.push({
-              id: part.id,
-              name: part.toolName ?? 'unknown',
-              state: toolState,
-              input: part.toolInput,
-              output: part.text ?? undefined,
-              model: msg.modelId ? formatModelName(msg.modelId) : undefined,
-              providerID: msg.providerID,
-              variant: msg.variant,
-              timestamp: msg.createdAt,
-              childSessionId: part.childSessionId,
-              childActivityAt: part.childSessionId
-                ? getLatestChildActivityAt(
-                    part.childSessionId,
-                    getMessagesForSession,
-                    getChildSessionActivityAt
-                  )
-                : undefined,
-              childTranscript: part.childSessionId
-                ? buildChildTranscript(
-                    part.childSessionId,
-                    getMessagesForSession,
-                    toolState === 'running',
-                    toolState === 'running' ? runningSubagentSessions : undefined,
-                    toolState === 'running' ? runningJobIds : undefined
-                  )
-                : undefined
-            })
+          case 'tool':
+            toolCalls.push(buildToolCall(msg, part, messageActive, runningParts.has(part.id)))
             break
-          }
           case 'file':
             if (part.fileUrl && part.fileMime?.startsWith('image/')) {
               images.push({
@@ -746,6 +762,11 @@ export function App() {
       }
 
       if (toolCalls.length > 0) {
+        if (msg.role === 'user' && msg.parts.some((part) => part.type === 'tool' && part.synthetic)) {
+          flushPendingToolCalls()
+          transcriptItems.push(buildToolGroupMessage(msg, toolCalls, formatTimeAgo(msg.createdAt)))
+          continue
+        }
         if (pendingToolCalls.length > 0 && (
           pendingToolAnchor?.providerID !== msg.providerID
           || pendingToolAnchor?.modelId !== msg.modelId
@@ -762,8 +783,13 @@ export function App() {
       }
     }
 
-    if (liveMessages.length > 0) {
-      flushPendingToolCalls()
+    flushPendingToolCalls()
+
+    for (const job of backgroundJobs) {
+      if (transcriptBySession.has(job.sessionID)) continue
+      const message = backgroundJobMessage(job, liveAgent.id)
+      const tool = buildToolCall(message, message.parts[0], false, true)
+      transcriptItems.push(buildToolGroupMessage(message, [tool], formatTimeAgo(message.createdAt)))
     }
 
     return orderTranscriptByActivity(transcriptItems)

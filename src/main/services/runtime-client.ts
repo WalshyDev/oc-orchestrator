@@ -1,7 +1,7 @@
 import type {
   Config, OpencodeClient, Part, PermissionRequest, QuestionRequest, SessionStatus, ToolPart
 } from '@opencode-ai/sdk/v2/client'
-import type { JobInfo } from '@opencode/client'
+import type { JobInfo, ShellOutputOutput } from '@opencode/client'
 
 export interface RuntimeRequestOptions {
   signal?: AbortSignal
@@ -39,6 +39,7 @@ export interface RuntimeMessageInfo {
   id: string
   sessionID: string
   role: 'user' | 'assistant'
+  synthetic?: boolean
   time: { created: number; completed?: number }
   model?: RuntimeModel
   providerID?: string
@@ -92,6 +93,8 @@ export interface RuntimeClient {
       Promise<{ stream: AsyncIterable<RuntimeEvent> }>
   }
   listRunningJobs?: (options?: RuntimeRequestOptions) => Promise<JobInfo[]>
+  getBackgroundShellOutput?: (input: { sessionID: string; shellID: string; cursor: number }, options?: RuntimeRequestOptions) =>
+    Promise<ShellOutputOutput['data'] | undefined>
   permission: {
     list: Op<OpencodeClient['permission']['list'], PermissionRequest[]>
     reply: Op<OpencodeClient['permission']['reply']>

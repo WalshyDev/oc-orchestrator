@@ -1,6 +1,7 @@
 import { openCodeEventFields, openCodeEventId } from '../../../shared/opencode'
 import type { LiveMessage, LiveMessagePart } from '../hooks/useAgentStore'
 import type { Message } from '../types'
+import type { BackgroundShell } from './background-jobs'
 
 export type DisplayToolState = 'pending' | 'running' | 'completed' | 'failed'
 
@@ -11,6 +12,7 @@ export interface ChildTranscriptEntry {
   toolState?: DisplayToolState
   toolSummary?: string
   toolOutput?: string
+  backgroundShell?: BackgroundShell
   childSessionId?: string
   childTranscript?: ChildTranscriptEntry[]
   modelId?: string
@@ -202,11 +204,10 @@ export function buildChildTranscript(
   const runningParts = getRunningToolParts(messages, runningSessions, runningJobIds)
 
   for (const message of messages) {
-    if (message.role !== 'assistant') continue
     const messageActive = message === latestMessage
 
     for (const part of message.parts) {
-      if (part.type === 'text' && part.text) {
+      if (part.type === 'text' && message.role === 'assistant' && part.text) {
         entries.push({
           id: part.id,
           kind: 'text',
@@ -215,7 +216,7 @@ export function buildChildTranscript(
           providerID: message.providerID,
           variant: message.variant
         })
-      } else if (part.type === 'tool' && part.toolName) {
+      } else if (part.type === 'tool' && part.toolName && (message.role === 'assistant' || part.synthetic)) {
         const toolState = mapToolState(part.toolName, part.toolState, messageActive, runningParts.has(part.id))
         entries.push({
           id: part.id,
@@ -225,8 +226,9 @@ export function buildChildTranscript(
           providerID: message.providerID,
           variant: message.variant,
           toolState,
-          toolSummary: summarizeChildToolInput(part.toolName, part.toolInput),
+          toolSummary: summarizeChildToolInput(part.toolName, part.toolInput) ?? part.toolTitle,
           toolOutput: part.text,
+          backgroundShell: part.backgroundShell,
           childSessionId: part.childSessionId,
           childTranscript: part.childSessionId
             ? buildChildTranscript(

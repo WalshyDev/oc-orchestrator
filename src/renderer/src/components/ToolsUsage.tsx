@@ -3,6 +3,8 @@ import { Wrench, CaretDown, CaretRight, MagnifyingGlass } from '@phosphor-icons/
 import { SubagentProgress } from './SubagentProgress'
 import { isSubagentTool, type ChildTranscriptEntry, type DisplayToolState } from '../lib/subagent-progress'
 import { ToolCallHeader } from './ToolCallHeader'
+import { ToolOutput } from './ToolOutput'
+import type { BackgroundShell } from '../lib/background-jobs'
 import type { OutputVerbosity } from '../data/settings'
 import { useMostRecentExpansion } from '../hooks/useMostRecentExpansion'
 
@@ -12,6 +14,8 @@ export interface ToolCall {
   state: DisplayToolState
   input?: string
   output?: string
+  summary?: string
+  backgroundShell?: BackgroundShell
   model?: string
   providerID?: string
   variant?: string
@@ -138,6 +142,10 @@ export const ToolsUsage = memo(function ToolsUsage({ tools, verbosity = 'none' }
     const query = filterQuery.toLowerCase()
     return tools.filter((tool) => tool.name.toLowerCase().includes(query))
   }, [tools, filterQuery])
+  const sorted = useMemo(
+    () => [...filteredTools].sort((toolA, toolB) => toolB.timestamp - toolA.timestamp),
+    [filteredTools]
+  )
 
   const toggleExpanded = (toolId: string) => {
     if (verbosity === 'recent') {
@@ -165,11 +173,6 @@ export const ToolsUsage = memo(function ToolsUsage({ tools, verbosity = 'none' }
       </div>
     )
   }
-
-  const sorted = useMemo(
-    () => [...filteredTools].sort((toolA, toolB) => toolB.timestamp - toolA.timestamp),
-    [filteredTools]
-  )
 
   return (
     <div className="flex flex-col gap-2 py-2">
@@ -238,17 +241,15 @@ export const ToolsUsage = memo(function ToolsUsage({ tools, verbosity = 'none' }
                   {isSubagentTool(tool.name) && (tool.state === 'running' || !!tool.childTranscript?.length) && (
                     <CollapsibleSubagentProgress tool={tool} verbosity={verbosity} />
                   )}
-                  {tool.output && (
+                  {(tool.output || tool.backgroundShell) && (
                     <div>
                       <div className="text-[10px] font-semibold uppercase tracking-wide text-kumo-subtle mb-1">
                         Output
                       </div>
-                      <pre className="font-mono text-[11px] px-2.5 py-1.5 bg-kumo-overlay rounded-md text-kumo-subtle overflow-x-auto whitespace-pre-wrap break-all">
-                        {tool.output}
-                      </pre>
+                      <ToolOutput output={tool.output} backgroundShell={tool.backgroundShell} className="font-mono text-[11px] px-2.5 py-1.5 bg-kumo-overlay rounded-md text-kumo-subtle overflow-x-auto whitespace-pre-wrap break-all" />
                     </div>
                   )}
-                  {!tool.input && !tool.output && !isSubagentTool(tool.name) && (
+                  {!tool.input && !tool.output && !tool.backgroundShell && !isSubagentTool(tool.name) && (
                     <div className="text-[11px] text-kumo-subtle italic">No input/output data</div>
                   )}
                 </div>

@@ -98,7 +98,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
             id: `call_${job}`,
             name: 'shell',
             arguments: JSON.stringify({
-              command: `while [ ! -f .finish-${job} ]; do sleep 0.1; done`,
+              command: `printf '${job} started\\n'; while [ ! -f .finish-${job} ]; do sleep 0.1; done; printf '${job} finished\\n'`,
               workdir: directory,
               background: true,
               timeout: 30_000
@@ -428,9 +428,8 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
         part.type === 'tool' && part.tool === 'shell' && part.state.status === 'completed' ? [part] : []
       )
       expect(shellParts).toHaveLength(2)
-      const [first, second] = shellParts.map(({ state }) => state.metadata?.shellID)
-      expect(first).toEqual(expect.any(String))
-      expect(second).toEqual(expect.any(String))
+      const [first, second] = shellParts.map(({ state }) => openCodeEventId(state.metadata?.shellID))
+      if (!first || !second) throw new Error('Background commands did not return shell IDs')
       expect(first).not.toBe(second)
 
       const statuses = async () => (await agentController.getSessionStatuses())[sessionId]
@@ -445,9 +444,21 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
         return event.type === 'experimental.job.updated' && info?.id === id && info?.status === status
       })
       await until(() => sawJob(first, 'running') && sawJob(second, 'running'))
+      await expect(agentController.getBackgroundShellOutput(agent.id, first, 0)).resolves.toMatchObject({
+        output: 'first started\n'
+      })
+      const other = await runtime.client.session.create({ directory, title: 'Other session' })
+      expect(other.data).toBeDefined()
+      await expect(runtime.client.getBackgroundShellOutput!({
+        sessionID: other.data!.id, shellID: first, cursor: 0
+      })).resolves.toBeUndefined()
 
       writeFileSync(join(directory, '.finish-first'), '')
       await until(() => sawJob(first, 'completed'))
+      await until(async () => (await messages(runtime.client, sessionId)).some(({ info, parts }) =>
+        info.synthetic && parts.some((part) => part.type === 'text' &&
+          part.text.includes(`id="${first}"`) && part.text.includes('first finished'))
+      ))
       expect(await statuses()).toMatchObject({
         runningJobs: [expect.objectContaining({ id: second, status: 'running' })]
       })

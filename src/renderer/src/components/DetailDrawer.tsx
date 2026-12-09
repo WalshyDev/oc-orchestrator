@@ -69,6 +69,7 @@ import { findLastTranscriptMessageId } from '../lib/last-message'
 import { isSubagentTool, type ChildTranscriptEntry } from '../lib/subagent-progress'
 import { formatResponseMetadata } from '../lib/transcript-metadata'
 import { ToolCallHeader } from './ToolCallHeader'
+import { ToolOutput } from './ToolOutput'
 
 import type { FileChange } from './FilesChanged'
 import type { ToolCall } from './ToolsUsage'
@@ -2056,9 +2057,7 @@ function AgentConfigPanel({
 type MessageRefCallback = (id: string, node: HTMLElement | null) => void
 
 function AgentActivity({ agent, messages }: { agent: AgentRuntime; messages: Message[] }) {
-  const parentRunning = (agent.sessionStatus ?? agent.status) === 'running'
-  const jobs = agent.backgroundJobs
-  if (!parentRunning && !jobs?.length) return null
+  if ((agent.sessionStatus ?? agent.status) !== 'running') return null
 
   let hasRunningTool = false
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -2075,22 +2074,7 @@ function AgentActivity({ agent, messages }: { agent: AgentRuntime; messages: Mes
   else if (agent.retry) activity = 'Agent is retrying…'
   else if (hasRunningTool) activity = 'Agent is working…'
 
-  return (
-    <div data-agent-activity role="status" className="px-3 py-2 text-[11px] text-kumo-subtle">
-      {parentRunning && <div>{activity}</div>}
-      {!!jobs?.length && (
-        <ul aria-label="Running background tasks" className="space-y-1">
-          {jobs.map((job) => (
-            <li key={job.id} className="flex items-center gap-1.5">
-              <CircleNotch size={11} className="shrink-0 animate-spin text-status-running" />
-              <span className="shrink-0">Running in background:</span>
-              <span className="truncate" title={job.title}>{job.title ?? job.kind}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
+  return <div data-agent-activity role="status" className="px-3 py-2 text-[11px] text-kumo-subtle">{activity}</div>
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -2372,7 +2356,7 @@ export const ToolGroupBubble = memo(function ToolGroupBubble({
     : undefined
   const activityDetail = childActivity
     ? [childActivity.label, childActivity.toolSummary].filter(Boolean).join(' · ')
-    : activityTool && summarizeToolInput(activityTool.name, activityTool.input)
+    : activityTool && (summarizeToolInput(activityTool.name, activityTool.input) ?? activityTool.summary)
   const activitySummary = activityTool
     ? `${activityTool.name}${activityDetail ? ` · ${activityDetail}` : ''}`.replace(/\s+/g, ' ').trim()
     : undefined
@@ -2432,7 +2416,7 @@ export const ToolGroupBubble = memo(function ToolGroupBubble({
         <div className="mt-2 flex min-w-0 flex-col gap-1.5 rounded-lg border border-kumo-line bg-kumo-overlay p-2">
           {toolCalls.map((tool) => {
             const toolExpanded = verbosity !== 'recent' || recentToolExpansion.isExpanded(tool.id)
-            const inputSummary = summarizeToolInput(tool.name, tool.input)
+            const inputSummary = summarizeToolInput(tool.name, tool.input) ?? tool.summary
             const header = (
               <ToolCallHeader
                 tool={tool}
@@ -2470,11 +2454,7 @@ export const ToolGroupBubble = memo(function ToolGroupBubble({
                         <CollapsibleSubagentProgress tool={tool} verbosity={verbosity} />
                       </div>
                     )}
-                    {tool.output && (
-                      <pre className="mt-2 whitespace-pre-wrap break-all font-mono text-[10px] text-kumo-subtle bg-kumo-overlay rounded-md px-2 py-1.5 overflow-x-auto">
-                        {tool.output}
-                      </pre>
-                    )}
+                    <ToolOutput output={tool.output} backgroundShell={tool.backgroundShell} className="mt-2 whitespace-pre-wrap break-all font-mono text-[10px] text-kumo-subtle bg-kumo-overlay rounded-md px-2 py-1.5 overflow-x-auto" />
                   </div>
                 )}
               </div>
