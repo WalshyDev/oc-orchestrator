@@ -9,7 +9,7 @@ import type { AgentStatusesPayload, IpcResult, OpenCodeEventPayload } from '../r
 
 vi.mock('../renderer/src/components/WorkspaceView', () => ({ WorkspaceView: () => null }))
 
-it('shows restored jobs in the fleet and transcript while the parent can send another prompt', async () => {
+it('shows background output in the transcript while the parent can send another prompt', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('ResizeObserver', class {
     observe() {}
@@ -55,6 +55,9 @@ it('shows restored jobs in the fleet and transcript while the parent can send an
   const api = createDemoApi()
   const startup = Promise.withResolvers<Awaited<ReturnType<typeof api.getStatuses>>>()
   const getStatuses = vi.fn<typeof api.getStatuses>().mockResolvedValue(initial).mockReturnValueOnce(startup.promise)
+  const getBackgroundShellOutput = vi.fn<typeof api.getBackgroundShellOutput>().mockResolvedValue({
+    ok: true, data: { output: 'Running the tests\n', cursor: 18, size: 18, truncated: false }
+  })
   const previousApi = window.api
   window.api = {
     ...api,
@@ -62,6 +65,7 @@ it('shows restored jobs in the fleet and transcript while the parent can send an
     getProviders: async () => ({ ok: true, data: { providers: [] } }),
     listAllProviders: async () => ({ ok: true, data: { providers: [] } }),
     getStatuses,
+    getBackgroundShellOutput,
     getMessages: async () => ({ ok: true, data: [assistantMessage(agent.sessionId, [
       completedTool('shell', { shellID: shell.shellID }, { command: shell.command }),
       completedTool('subagent', { sessionID: childId })
@@ -92,8 +96,12 @@ it('shows restored jobs in the fleet and transcript while the parent can send an
   const commits = vi.fn()
   const row = () => [...host.querySelectorAll('tr')].find((item) => item.textContent?.includes(agent.title))
   const transcript = () => host.querySelector('[data-transcript-scroll]')
-  const jobs = () => transcript()?.querySelector('[aria-label="Running background tasks"]')?.textContent
-  const shellCard = () => transcript()?.querySelector('[role="status"][title="shell · $ npm test"]')?.textContent
+  const status = (title: string) => transcript()?.querySelector(`[role="status"][title="${title}"]`)
+  const shellSummary = 'shell · $ npm test'
+  const scriptSummary = 'subagent · execute · Nested Code Mode script'
+  const openCard = (title: string) => act(async () => {
+    status(title)!.parentElement!.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click()
+  })
   const publishJob = (info: JobInfo) => act(async () => {
     for (const listener of eventListeners) {
       listener({
@@ -111,10 +119,10 @@ it('shows restored jobs in the fleet and transcript while the parent can send an
       for (const listener of stoppedListeners) listener({ id: agent.runtimeId })
       startup.resolve(initial)
     })
-    expect(row()?.textContent).not.toContain('background task')
+    expect(row()?.textContent).not.toContain('Running')
     await reconnect()
     expect(row()?.textContent).toContain('Running')
-    expect(row()?.textContent).toContain('2 background tasks')
+    expect(row()?.textContent).not.toContain('background task')
     commits.mockClear()
     await publishJob({ ...shell, time: { ...shell.time } })
     expect(commits).not.toHaveBeenCalled()
@@ -125,32 +133,51 @@ it('shows restored jobs in the fleet and transcript while the parent can send an
         }
       }
     })
-    expect(row()?.textContent).toContain('2 background tasks')
     await act(async () => row()!.click())
-    expect(shellCard()).toContain('Running')
-    expect(transcript()?.querySelector('[role="status"][title="subagent · execute"]')?.textContent).toContain('Running')
-    expect(jobs()).toContain('Nested Code Mode script')
-    expect(jobs()).not.toContain('Generate a video')
+    expect(status(shellSummary)?.textContent).toContain('Running')
+    expect(status(scriptSummary)?.textContent).toContain('Running')
+    expect(transcript()?.textContent).not.toContain('Running in background:')
+    expect(transcript()?.textContent).not.toContain('Generate a video')
     expect(host.querySelector('[title="Send message"]')).not.toBeNull()
     expect(host.querySelector('[title="Stop agent"]')).toBeNull()
     expect(transcript()?.textContent).not.toContain('Agent is thinking')
+    expect(getBackgroundShellOutput).not.toHaveBeenCalled()
+    await openCard(shellSummary)
+    expect(getBackgroundShellOutput).toHaveBeenCalledWith(agent.id, shell.shellID, 0)
+    expect(transcript()?.textContent).toContain('Running the tests')
 
     const stale = Promise.withResolvers<Awaited<ReturnType<typeof getStatuses>>>()
     getStatuses.mockReturnValueOnce(stale.promise)
     await reconnect()
     expect(getStatuses).toHaveBeenLastCalledWith(agent.runtimeId)
     await publishJob({ ...shell, status: 'completed' })
-    expect(row()?.textContent).toContain('1 background task')
-    expect(shellCard()).toContain('Completed')
+    expect(row()?.textContent).toContain('Running')
     await act(async () => stale.resolve(initial))
-    expect(jobs()).not.toContain('npm test')
+    await act(async () => {
+      const info = { id: 'result', sessionID: agent.sessionId, role: 'user', synthetic: true, time: { created: 5 } }
+      const part = {
+        id: 'result-text', sessionID: agent.sessionId, messageID: info.id, type: 'text', synthetic: true,
+        text: `<background-result kind="shell" id="${shell.id}" state="completed" command="${shell.command}">\nAll tests passed\n</background-result>`
+      }
+      for (const listener of eventListeners) {
+        listener({ runtimeId: agent.runtimeId, event: { type: 'message.updated', properties: { info } } })
+        listener({ runtimeId: agent.runtimeId, event: { type: 'message.part.updated', properties: { part } } })
+      }
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    })
+    expect([...transcript()!.querySelectorAll('pre')].map((output) => output.textContent)).toEqual([
+      '$ npm test', 'All tests passed'
+    ])
+    expect(transcript()?.textContent).not.toContain('<background-result')
 
     getStatuses.mockResolvedValueOnce(snapshot([video]))
     await reconnect()
-    expect(jobs()).toContain('Generate a video')
-    expect(jobs()).not.toContain('Nested Code Mode script')
+    expect(status('generate_video · Generate a video')?.textContent).toContain('Running')
+    expect(status(scriptSummary)).toBeNull()
+    await openCard('generate_video · Generate a video')
+    expect(transcript()?.textContent).toContain(video.path)
     await publishJob({ ...video, status: 'cancelled' })
-    expect(jobs()).toBeUndefined()
+    expect(transcript()?.textContent).not.toContain(video.path)
     expect(row()?.textContent).toContain('Idle')
   } finally {
     await act(async () => root.unmount())

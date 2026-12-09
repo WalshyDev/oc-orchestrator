@@ -1353,6 +1353,16 @@ class AgentController {
     return result.data
   }
 
+  async getBackgroundShellOutput(agentId: string, shellID: string, cursor: number) {
+    const handle = this.agents.get(agentId)
+    if (!handle) return
+
+    const runtime = runtimeManager.getRuntime(handle.runtimeId)
+    return runtime?.client.getBackgroundShellOutput?.({ sessionID: handle.sessionId, shellID, cursor }, {
+      signal: AbortSignal.timeout(5_000)
+    })
+  }
+
   async getTodos(agentId: string): Promise<unknown> {
     const handle = this.agents.get(agentId)
     if (!handle) throw new Error(`Agent ${agentId} not found`)

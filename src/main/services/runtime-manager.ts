@@ -186,7 +186,7 @@ class RuntimeManager {
     // OpenCode 2 performs history migration in its server process
     const promise = selected.major === 2
       ? this.pendingV2Startup.catch(() => {}).then(() => this.spawnRuntime(directory, selected))
-      : this.spawnRuntime(directory, selected)
+      : this.spawnRuntime(directory, selected, installed.some(({ major }) => major === 2))
     if (selected.major === 2) this.pendingV2Startup = promise
     this.pendingEnsure.set(key, promise)
 
@@ -197,7 +197,7 @@ class RuntimeManager {
     }
   }
 
-  private async spawnRuntime(directory: string, executable: OpenCodeExecutable): Promise<RuntimeInfo> {
+  private async spawnRuntime(directory: string, executable: OpenCodeExecutable, v2Installed = true): Promise<RuntimeInfo> {
     console.log(`[RuntimeManager] Starting server for ${directory}`)
 
     const scripts = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'scripts')
@@ -205,7 +205,7 @@ class RuntimeManager {
     env.OPENCODE_SESSION_ID = ''
     env.OCO_SESSION_ID = ''
     const major = executable.major
-    await configureOpenCodeDatabase(env, major)
+    await configureOpenCodeDatabase(env, major, v2Installed)
     let port = await this.getAvailablePort()
     const password = env.OPENCODE_PASSWORD || env.OPENCODE_SERVER_PASSWORD || randomBytes(32).toString('base64url')
     if (major === 2) {

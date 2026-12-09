@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { ShellOutputOutput } from '@opencode/client'
 import type { ProjectSettings } from '../shared/project'
 import type { FolderSnapshot } from '../shared/folders'
 import type { SessionListEntry, SessionListPage } from '../shared/session-browser'
@@ -68,6 +69,9 @@ const api = {
 
   getMessages: (agentId: string): Promise<IpcResult> =>
     ipcRenderer.invoke('agent:get-messages', agentId),
+
+  getBackgroundShellOutput: (agentId: string, shellID: string, cursor: number): Promise<IpcResult<ShellOutputOutput['data']>> =>
+    ipcRenderer.invoke('agent:get-background-shell-output', agentId, shellID, cursor),
 
   getTodos: (agentId: string): Promise<IpcResult> =>
     ipcRenderer.invoke('agent:get-todos', agentId),

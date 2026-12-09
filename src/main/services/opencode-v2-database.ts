@@ -9,6 +9,7 @@ function dataDirectory(env: NodeJS.ProcessEnv): string {
 }
 
 function sameDatabase(first: string, second: string): boolean {
+  if (first === ':memory:' || second === ':memory:') return false
   if (first === second) return true
   if (!existsSync(first) || !existsSync(second)) return false
   const source = statSync(first)
@@ -16,42 +17,75 @@ function sameDatabase(first: string, second: string): boolean {
   return source.dev === destination.dev && source.ino === destination.ino
 }
 
-export async function configureOpenCodeDatabase(env: NodeJS.ProcessEnv, major: OpenCodeMajor): Promise<void> {
-  if (env.OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB !== '1') {
-    if (major === 2) env.OPENCODE_DB = await prepareV2Database(env)
-    return
-  }
-
+export async function configureOpenCodeDatabase(
+  env: NodeJS.ProcessEnv, major: OpenCodeMajor, v2Installed = true
+): Promise<void> {
   const data = dataDirectory(env)
   const canonical = join(data, 'opencode.db')
-  if (major === 2) {
-    await requireMigratedV2Database(canonical)
-    env.OPENCODE_DB = canonical
+  const legacy = join(data, 'opencode-v1.db')
+  const split = join(data, 'opencode-v2.db')
+
+  if (env.OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB === '1') {
+    if (major === 2) {
+      if (await readCanonicalDatabase(canonical) !== 'v2') {
+        throw new Error(`Place your migrated OpenCode 2 database at ${canonical} to use OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB`)
+      }
+      env.OPENCODE_DB = canonical
+    } else {
+      if (!existsSync(legacy) || sameDatabase(legacy, canonical)) {
+        throw new Error(`Place the separate OpenCode 1 database at ${legacy} before starting OpenCode 1 in OCO`)
+      }
+      env.OPENCODE_DB = legacy
+    }
     return
   }
 
-  const legacy = join(data, 'opencode-v1.db')
-  if (!existsSync(legacy) || sameDatabase(legacy, canonical)) {
-    throw new Error(`Place the separate OpenCode 1 database at ${legacy} before starting OpenCode 1 in OCO`)
+  const v1Override = databaseOverride(data, env.OPENCODE_DB)
+  const v2Override = databaseOverride(data, env.OPENCODE_V2_DB)
+  const layout = !v1Override || sameDatabase(v1Override, canonical) || (major === 2 && !v2Override)
+    ? await readCanonicalDatabase(canonical)
+    : undefined
+  const canonicalIsV2 = layout === 'v2' || layout === 'v2-migrating'
+  const hasSplit = existsSync(split)
+  const reserveCanonicalForV2 = layout === 'empty' && v2Installed && !hasSplit && !v1Override && !v2Override
+  const useSeparateV1 = canonicalIsV2 || (layout === 'empty' && (existsSync(legacy) || reserveCanonicalForV2))
+  const v1Path = v1Override ?? (useSeparateV1 ? legacy : canonical)
+  // An existing split database may contain history that isn't in opencode.db
+  const useCanonicalV2 = !v2Override && !hasSplit && (canonicalIsV2 || reserveCanonicalForV2)
+  const v2Path = v2Override ?? (useCanonicalV2 ? canonical : split)
+
+  if (sameDatabase(v1Path, v2Path) || (major === 1 && canonicalIsV2 && sameDatabase(v1Path, canonical))) {
+    throw new Error(`OpenCode 1 and OpenCode 2 need separate databases. Check the database paths in ${data}.`)
   }
-  env.OPENCODE_DB = legacy
+  if (major === 1) {
+    if (!v1Override && useSeparateV1) env.OPENCODE_DB = legacy
+    return
+  }
+
+  env.OPENCODE_DB = useCanonicalV2
+    ? canonical
+    : await prepareV2Database({ ...env, OPENCODE_DB: v1Path, OPENCODE_V2_DB: v2Path })
 }
 
-async function requireMigratedV2Database(path: string): Promise<void> {
-  const error = `Place your migrated OpenCode 2 database at ${path} to use OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB`
-  if (!existsSync(path)) throw new Error(error)
+function databaseOverride(data: string, path: string | undefined): string | undefined {
+  if (!path) return
+  return path === ':memory:' ? path : resolve(data, path)
+}
 
+async function readCanonicalDatabase(path: string): Promise<'empty' | 'v1' | 'v2' | 'v2-migrating'> {
+  if (!existsSync(path)) return 'empty'
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(path, { readOnly: true })
   try {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(({ name }) => name))
-    if (!tables.has('session_v2') || !tables.has('session_message')) throw new Error(error)
-    if (tables.has('session')) {
-      const migration = tables.has('kv') && db.prepare(`
-        SELECT json_extract(value, '$.phase') AS phase FROM kv WHERE key = 'migration.v1-v2'
-      `).get()
-      if (!migration || migration.phase !== 'completed') throw new Error(error)
-    }
+    if (tables.size === 0) return 'empty'
+    if (!tables.has('session_v2')) return 'v1'
+    if (!tables.has('session_message')) return 'v2-migrating'
+    if (!tables.has('session')) return 'v2'
+    const migration = tables.has('kv') && db.prepare(`
+      SELECT json_extract(value, '$.phase') AS phase FROM kv WHERE key = 'migration.v1-v2'
+    `).get()
+    return migration && migration.phase === 'completed' ? 'v2' : 'v2-migrating'
   } finally {
     db.close()
   }

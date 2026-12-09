@@ -311,7 +311,9 @@ export interface LiveMessagePart {
   toolName?: string
   toolState?: string
   toolInput?: string
+  toolTitle?: string
   jobId?: string
+  backgroundShell?: import('../lib/background-jobs').BackgroundShell
   fileMime?: string
   fileUrl?: string
   fileName?: string
@@ -1986,7 +1988,7 @@ function processEvent(payload: OpenCodeEventPayload): void {
       // message.part.updated for the user text can lag until the assistant
       // starts responding; without adoption the bubble would empty in between.
       let adopted = false
-      if (role === 'user') {
+      if (role === 'user' && info.synthetic !== true) {
         adopted = adoptOptimisticUserMessage(sessionId, messageId, createdAt, modelId)
       }
 
@@ -3475,7 +3477,9 @@ function collectV2Activity(): {
     }
   }
   for (const [runtimeId, { active }] of v2JobActivity) {
+    const activeSessions = v2SessionActivity.get(runtimeId)?.active
     for (const job of active.values()) {
+      if (job.kind === 'subagent' && !activeSessions?.has(job.childSessionID)) continue
       const owner = findAgentBySession(job.sessionID) ?? findAgentByChildSession(job.sessionID)
       if (owner?.runtimeId !== runtimeId || owner.runtimeMajor !== 2 || owner.status === 'disconnected') continue
       const jobs = backgroundJobsByAgent.get(owner.id) ?? []

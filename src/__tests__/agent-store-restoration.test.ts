@@ -164,11 +164,16 @@ it('recovers nested OpenCode 2 activity from status snapshots and newer events',
   }
   const childId = 'child-session'
   const grandchildId = 'grandchild-session'
+  const subagentJob = {
+    id: grandchildId, sessionID: childId, kind: 'subagent' as const, status: 'running' as const,
+    childSessionID: grandchildId, agent: 'review', description: 'Review', time: { started: 1 }
+  }
   const snapshot = (activeSessionIds: string[]) => ({
     ok: true as const,
     data: {
       [parent.sessionId]: {
-        agentId: parent.id, runtimeId: parent.runtimeId, activeSessionIds, status: { type: 'idle' }
+        agentId: parent.id, runtimeId: parent.runtimeId, activeSessionIds, status: { type: 'idle' },
+        runningJobs: [subagentJob]
       }
     }
   })
@@ -205,6 +210,7 @@ it('recovers nested OpenCode 2 activity from status snapshots and newer events',
   const assertActivity = (running: boolean) => {
     expect(store!.agents.find(({ id }) => id === parent.id)?.status).toBe('idle')
     expect(store!.runningSubagentSessions).toEqual(new Set(running ? [parent.sessionId, childId, grandchildId] : []))
+    expect(store!.backgroundJobsByAgent.get(parent.id)).toEqual(running ? [subagentJob] : undefined)
   }
 
   try {

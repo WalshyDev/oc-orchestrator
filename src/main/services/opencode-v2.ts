@@ -1,6 +1,7 @@
 import { OpenCode, type ModelRef, type OpenCodeClient } from '@opencode/client'
 import { realpathSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { SHELL_OUTPUT_LIMIT } from '../../shared/opencode'
 import type { RuntimeClient, RuntimeMcpSignInOptions, RuntimeMessage, RuntimeRequestOptions, RuntimeSession } from './runtime-client'
 import { v2Events, v2Message, v2Permission, v2Question, v2Session } from './opencode-v2-events'
 
@@ -246,6 +247,18 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
       todo: async () => ({ data: [] })
     },
     listRunningJobs: (options) => raw.experimental.job.list({ status: 'running' }, options),
+    getBackgroundShellOutput: async ({ sessionID, shellID, cursor }, options) => {
+      const jobs = await raw.experimental.job.list({ sessionID, kind: 'shell', status: 'running', descendants: true }, options)
+      if (!jobs.some((job) => job.kind === 'shell' && job.shellID === shellID)) return
+
+      try {
+        const { data } = await raw.shell.output({ id: shellID, location: location(), cursor, limit: SHELL_OUTPUT_LIMIT }, options)
+        return data
+      } catch (error) {
+        if (error && typeof error === 'object' && '_tag' in error && error._tag === 'ShellNotFoundError') return
+        throw error
+      }
+    },
     event: {
       subscribe: async (_input, options) => {
         const signal = options?.signal

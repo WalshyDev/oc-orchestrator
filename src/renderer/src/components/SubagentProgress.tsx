@@ -1,6 +1,7 @@
 import { CircleNotch } from '@phosphor-icons/react'
 import { isSubagentTool, type ChildTranscriptEntry, type DisplayToolState } from '../lib/subagent-progress'
 import { formatResponseMetadata } from '../lib/transcript-metadata'
+import { ToolOutput } from './ToolOutput'
 
 interface SubagentProgressProps {
   entries: ChildTranscriptEntry[]
@@ -72,11 +73,7 @@ export function SubagentProgress({ entries, state, childSessionId }: SubagentPro
                       <span className="truncate text-kumo-subtle">{entry.toolSummary}</span>
                     )}
                   </div>
-                  {entry.toolOutput && (
-                    <pre className="mt-1 max-h-[160px] overflow-auto whitespace-pre-wrap break-all rounded bg-kumo-control px-2 py-1 text-kumo-subtle">
-                      {entry.toolOutput}
-                    </pre>
-                  )}
+                  <ToolOutput output={entry.toolOutput} backgroundShell={entry.backgroundShell} className="mt-1 max-h-[160px] overflow-auto whitespace-pre-wrap break-all rounded bg-kumo-control px-2 py-1 text-kumo-subtle" />
                   {isSubagentTool(entry.label) && (entry.toolState === 'running' || !!entry.childTranscript?.length) && (
                     <SubagentProgress
                       entries={entry.childTranscript ?? []}

@@ -98,7 +98,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
             id: `call_${job}`,
             name: 'shell',
             arguments: JSON.stringify({
-              command: `while [ ! -f .finish-${job} ]; do sleep 0.1; done`,
+              command: `printf '${job} started\\n'; while [ ! -f .finish-${job} ]; do sleep 0.1; done; printf '${job} finished\\n'`,
               workdir: directory,
               background: true,
               timeout: 30_000
@@ -428,9 +428,8 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
         part.type === 'tool' && part.tool === 'shell' && part.state.status === 'completed' ? [part] : []
       )
       expect(shellParts).toHaveLength(2)
-      const [first, second] = shellParts.map(({ state }) => state.metadata?.shellID)
-      expect(first).toEqual(expect.any(String))
-      expect(second).toEqual(expect.any(String))
+      const [first, second] = shellParts.map(({ state }) => openCodeEventId(state.metadata?.shellID))
+      if (!first || !second) throw new Error('Background commands did not return shell IDs')
       expect(first).not.toBe(second)
 
       const statuses = async () => (await agentController.getSessionStatuses())[sessionId]
@@ -445,9 +444,21 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
         return event.type === 'experimental.job.updated' && info?.id === id && info?.status === status
       })
       await until(() => sawJob(first, 'running') && sawJob(second, 'running'))
+      await expect(agentController.getBackgroundShellOutput(agent.id, first, 0)).resolves.toMatchObject({
+        output: 'first started\n'
+      })
+      const other = await runtime.client.session.create({ directory, title: 'Other session' })
+      expect(other.data).toBeDefined()
+      await expect(runtime.client.getBackgroundShellOutput!({
+        sessionID: other.data!.id, shellID: first, cursor: 0
+      })).resolves.toBeUndefined()
 
       writeFileSync(join(directory, '.finish-first'), '')
       await until(() => sawJob(first, 'completed'))
+      await until(async () => (await messages(runtime.client, sessionId)).some(({ info, parts }) =>
+        info.synthetic && parts.some((part) => part.type === 'text' &&
+          part.text.includes(`id="${first}"`) && part.text.includes('first finished'))
+      ))
       expect(await statuses()).toMatchObject({
         runningJobs: [expect.objectContaining({ id: second, status: 'running' })]
       })
@@ -497,8 +508,11 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
 
   it.skipIf(!process.env.OPENCODE_V2_PATH)('resumes and launches OpenCode 2 sessions at opencode.db while V1 writes separately', { timeout: 120_000 }, async () => {
     const project = mkdtempSync(join(root, 'cutover-project-'))
+    const dataHome = join(root, 'cutover-data')
+    const data = join(dataHome, 'opencode')
+    mkdirSync(data, { recursive: true })
     const previousV1 = join(project, 'opencode.db')
-    const splitV2 = join(project, 'opencode-v2.db')
+    const splitV2 = join(data, 'opencode-v2.backup.db')
     vi.stubEnv('OPENCODE_DB', previousV1)
     vi.stubEnv('OPENCODE_V2_DB', splitV2)
     const sourceV1 = await runtimeManager.ensureRuntime(project, 1)
@@ -511,9 +525,6 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
     const v1Only = await agentController.launchAgent({ directory: project, runtimeMajor: 1, title: 'OpenCode 1 history after the split' })
     await Promise.all([sourceV1.id, source.id].map((id) => agentController.stopRuntime(id)))
 
-    const dataHome = join(root, 'cutover-data')
-    const data = join(dataHome, 'opencode')
-    mkdirSync(data, { recursive: true })
     const canonical = join(data, 'opencode.db')
     const legacy = join(data, 'opencode-v1.db')
     for (const [source, target] of [[splitV2, canonical], [previousV1, legacy]]) {
@@ -525,7 +536,8 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       }
     }
     vi.stubEnv('XDG_DATA_HOME', dataHome)
-    vi.stubEnv('OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB', '1')
+    vi.stubEnv('OPENCODE_DB', undefined)
+    vi.stubEnv('OPENCODE_V2_DB', undefined)
 
     const resumed = await agentController.resumeAgent({ directory: project, sessionId: existing.sessionId })
     expect(resumed).toMatchObject({ id: existing.id, runtimeMajor: 2 })

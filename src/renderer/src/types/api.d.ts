@@ -1,4 +1,4 @@
-import type { JobInfo } from '@opencode/client'
+import type { JobInfo, ShellOutputOutput } from '@opencode/client'
 import type { ProjectSettings, WorktreeStrategy } from '../../../shared/project'
 import type { SessionListEntry, SessionListPage } from '../../../shared/session-browser'
 import type { AgentFolder, FolderSnapshot } from '../../../shared/folders'
@@ -35,6 +35,7 @@ export interface OrchestratorApi {
   removeAgent: (agentId: string) => Promise<IpcResult>
   resetSession: (agentId: string, prompt?: string) => Promise<IpcResult>
   getMessages: (agentId: string) => Promise<IpcResult>
+  getBackgroundShellOutput: (agentId: string, shellID: string, cursor: number) => Promise<IpcResult<ShellOutputOutput['data']>>
   getTodos: (agentId: string) => Promise<IpcResult<AgentTodoPayload[]>>
   getChildSessions: (agentId: string) => Promise<IpcResult>
   listCommands: (agentId: string) => Promise<IpcResult>

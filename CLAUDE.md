@@ -96,7 +96,7 @@ Use `OPENCODE_PATH=/path/to/opencode2` and omit `OPENCODE_V2_PATH` to exercise t
 
 - `OPENCODE_PATH` — path to opencode binary (defaults to system PATH)
 - `OPENCODE_V2_PATH` selects the OpenCode 2 binary (defaults to `opencode2` on PATH)
-- `OPENCODE_V2_DB` selects the OpenCode 2 database (defaults to `opencode-v2.db` in the OpenCode data directory)
+- `OPENCODE_V2_DB` overrides the OpenCode 2 database path in the OpenCode data directory
 - `OC_ORCHESTRATOR_DB_PATH` — SQLite location (defaults to `~/.oc-orchestrator/data.db`)
 - `OC_ORCHESTRATOR_WORKTREE_ROOT` — worktree root (defaults to `~/.oc-orchestrator/worktrees`)
 - `OC_ORCHESTRATOR_LOG_LEVEL` — debug, info, warn, error (default: info)

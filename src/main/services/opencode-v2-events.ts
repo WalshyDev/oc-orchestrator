@@ -2,10 +2,10 @@ import type {
   FormInfo, ModelRef, OpenCodeClient, OpenCodeEvent, PermissionRequest, SessionInfo,
   SessionMessageAssistantTool, SessionMessageInfo, SessionStructuredError, ToolContent
 } from '@opencode/client'
+import { SHELL_OUTPUT_LIMIT } from '../../shared/opencode'
 import type { RuntimeEvent, RuntimeMessage, RuntimeModel, RuntimePart, RuntimeSession, RuntimeToolPart } from './runtime-client'
 
 const SHELL_POLL_INTERVAL_MS = 1_000
-const SHELL_OUTPUT_LIMIT = 16_384
 
 export function v2Model(model: ModelRef): RuntimeModel {
   return { providerID: model.providerID, modelID: model.id, variant: model.variant }
@@ -92,7 +92,7 @@ export function v2Message(sessionID: string, message: SessionMessageInfo): Runti
           mime: file.mime, filename: file.name, url: `data:${file.mime};base64,${file.data}` })
       }
     }
-    return { info: { id: messageID, sessionID, role: 'user', time }, parts }
+    return { info: { id: messageID, sessionID, role: 'user', time, ...(message.type === 'synthetic' && { synthetic: true }) }, parts }
   }
   if (message.type === 'compaction' && message.status === 'completed') {
     return {
