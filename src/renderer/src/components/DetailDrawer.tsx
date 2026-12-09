@@ -992,6 +992,7 @@ export const DetailDrawer = memo(function DetailDrawer({
                   </>
                 )}
 
+                <BackgroundActivity messages={messages} verbosity={outputVerbosity} />
                 <AgentActivity agent={agent} messages={messages} />
 
                 {(permission || question || showQuestionFallback) && (
@@ -2056,6 +2057,48 @@ function AgentConfigPanel({
 
 type MessageRefCallback = (id: string, node: HTMLElement | null) => void
 
+function BackgroundActivity({ messages, verbosity }: { messages: Message[]; verbosity: OutputVerbosity }) {
+  const tools = messages.flatMap((message) =>
+    message.toolCalls?.filter((tool) => tool.runningInBackground) ?? []
+  )
+  if (!tools.length) return null
+
+  return (
+    <section data-background-activity aria-label="Background work" className="flex min-w-0 flex-col gap-1.5">
+      <span className="px-3 text-[10px] text-kumo-subtle">Background work</span>
+      {tools.map((tool) => <BackgroundToolCard key={tool.id} tool={tool} verbosity={verbosity} />)}
+    </section>
+  )
+}
+
+function BackgroundToolCard({ tool, verbosity }: { tool: ToolCall; verbosity: OutputVerbosity }) {
+  const [expanded, setExpanded] = useState(false)
+  const inputSummary = summarizeToolInput(tool.name, tool.input) ?? tool.summary
+
+  return (
+    <div className="min-w-0 rounded-md border border-kumo-line bg-kumo-control">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((previous) => !previous)}
+        className="w-full min-w-0 rounded-md px-3 py-2 text-left hover:bg-kumo-fill/40"
+      >
+        <ToolCallHeader
+          tool={tool}
+          expanded={expanded}
+          summary={tool.summary ?? inputSummary ?? ''}
+          timestamp={formatRelativeTime(tool.timestamp)}
+        />
+      </button>
+      {expanded && (
+        <div className="max-h-64 overflow-auto">
+          <TranscriptToolDetails tool={tool} verbosity={verbosity} inputSummary={inputSummary} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 function AgentActivity({ agent, messages }: { agent: AgentRuntime; messages: Message[] }) {
   if ((agent.sessionStatus ?? agent.status) !== 'running') return null
 
@@ -2329,6 +2372,34 @@ function getLatestChildToolActivity(entries: ChildTranscriptEntry[]): ChildTrans
   return activity
 }
 
+function TranscriptToolDetails({ tool, verbosity, inputSummary }: {
+  tool: ToolCall
+  verbosity: OutputVerbosity
+  inputSummary?: string
+}) {
+  const showSubagent = isSubagentTool(tool.name) && (tool.state === 'running' || !!tool.childTranscript?.length)
+
+  return (
+    <div className="border-t border-kumo-line px-3 pb-2.5 pt-1">
+      {inputSummary && (
+        <pre className="mt-1.5 whitespace-pre-wrap break-all font-mono text-[10px] text-kumo-link bg-kumo-overlay rounded-md px-2 py-1.5 overflow-x-auto max-h-[120px]">
+          {inputSummary}
+        </pre>
+      )}
+      {/* Show live subagent progress before its final output */}
+      {showSubagent && (
+        <div className="mt-2">
+          <CollapsibleSubagentProgress tool={tool} verbosity={verbosity} />
+        </div>
+      )}
+      <ToolOutput output={tool.output} backgroundShell={tool.backgroundShell} className="mt-2 whitespace-pre-wrap break-all font-mono text-[10px] text-kumo-subtle bg-kumo-overlay rounded-md px-2 py-1.5 overflow-x-auto" />
+      {tool.runningInBackground && !showSubagent && !tool.output && !tool.backgroundShell && (
+        <p className="mt-2 text-[10px] text-kumo-subtle">Waiting for the result…</p>
+      )}
+    </div>
+  )
+}
+
 export const ToolGroupBubble = memo(function ToolGroupBubble({
   message,
   verbosity = 'none',
@@ -2441,22 +2512,7 @@ export const ToolGroupBubble = memo(function ToolGroupBubble({
                     {header}
                   </button>
                 ) : <div className="px-3 py-2.5">{header}</div>}
-                {toolExpanded && (
-                  <div className="border-t border-kumo-line px-3 pb-2.5 pt-1">
-                    {inputSummary && (
-                      <pre className="mt-1.5 whitespace-pre-wrap break-all font-mono text-[10px] text-kumo-link bg-kumo-overlay rounded-md px-2 py-1.5 overflow-x-auto max-h-[120px]">
-                        {inputSummary}
-                      </pre>
-                    )}
-                    {/* Show live subagent progress before its final output */}
-                    {isSubagentTool(tool.name) && (tool.state === 'running' || !!tool.childTranscript?.length) && (
-                      <div className="mt-2">
-                        <CollapsibleSubagentProgress tool={tool} verbosity={verbosity} />
-                      </div>
-                    )}
-                    <ToolOutput output={tool.output} backgroundShell={tool.backgroundShell} className="mt-2 whitespace-pre-wrap break-all font-mono text-[10px] text-kumo-subtle bg-kumo-overlay rounded-md px-2 py-1.5 overflow-x-auto" />
-                  </div>
-                )}
+                {toolExpanded && <TranscriptToolDetails tool={tool} verbosity={verbosity} inputSummary={inputSummary} />}
               </div>
             )
           })}

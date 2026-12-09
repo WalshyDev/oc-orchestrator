@@ -154,7 +154,7 @@ it('loads a restored agent transcript on selection after the first history read 
   }
 })
 
-it('recovers nested OpenCode 2 activity from status snapshots and newer events', async () => {
+it('reconciles OpenCode 2 session activity without overwriting newer events', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers()
   const api = createDemoApi()
@@ -172,7 +172,8 @@ it('recovers nested OpenCode 2 activity from status snapshots and newer events',
     ok: true as const,
     data: {
       [parent.sessionId]: {
-        agentId: parent.id, runtimeId: parent.runtimeId, activeSessionIds, status: { type: 'idle' },
+        agentId: parent.id, runtimeId: parent.runtimeId, activeSessionIds,
+        status: { type: activeSessionIds.includes(parent.sessionId) ? 'busy' : 'idle' },
         runningJobs: [subagentJob]
       }
     }
@@ -198,6 +199,11 @@ it('recovers nested OpenCode 2 activity from status snapshots and newer events',
     onEvent = listener
     return () => {}
   }
+  let onRestored: Parameters<typeof api.onAgentsRestored>[0] = () => {}
+  api.onAgentsRestored = (listener) => {
+    onRestored = listener
+    return () => {}
+  }
   const previousApi = window.api
   window.api = api
   let store: ReturnType<typeof useAgentStore>
@@ -207,11 +213,18 @@ it('recovers nested OpenCode 2 activity from status snapshots and newer events',
   }
   const root = createRoot(document.createElement('div'))
   const pollStatuses = () => act(async () => vi.advanceTimersByTimeAsync(30_000))
+  const parentStatus = () => store.agents.find(({ id }) => id === parent.id)?.status
   const assertActivity = (running: boolean) => {
-    expect(store!.agents.find(({ id }) => id === parent.id)?.status).toBe('idle')
+    expect(parentStatus()).toBe('idle')
     expect(store!.runningSubagentSessions).toEqual(new Set(running ? [parent.sessionId, childId, grandchildId] : []))
     expect(store!.backgroundJobsByAgent.get(parent.id)).toEqual(running ? [subagentJob] : undefined)
   }
+  const publishStatus = (event: OpenCodeEventPayload['event']) => act(async () => onEvent({
+    runtimeId: parent.runtimeId, directory: parent.directory, event
+  }))
+  const publishParentBusy = () => publishStatus({
+    type: 'session.status', properties: { sessionID: parent.sessionId, status: { type: 'busy' } }
+  })
 
   try {
     await act(async () => root.render(createElement(Probe)))
@@ -220,10 +233,7 @@ it('recovers nested OpenCode 2 activity from status snapshots and newer events',
     const missed = Promise.withResolvers<Awaited<ReturnType<typeof getStatuses>>>()
     getStatuses.mockReturnValueOnce(missed.promise)
     await pollStatuses()
-    await act(async () => onEvent({
-      runtimeId: parent.runtimeId, directory: parent.directory,
-      event: { type: 'session.idle', properties: { sessionID: childId } }
-    }))
+    await publishStatus({ type: 'session.idle', properties: { sessionID: childId } })
     await act(async () => missed.resolve(snapshot([])))
     assertActivity(false)
 
@@ -234,13 +244,41 @@ it('recovers nested OpenCode 2 activity from status snapshots and newer events',
     const stale = Promise.withResolvers<Awaited<ReturnType<typeof getStatuses>>>()
     getStatuses.mockReturnValueOnce(stale.promise)
     await pollStatuses()
-    await act(async () => onEvent({
-      runtimeId: parent.runtimeId, directory: parent.directory,
-      event: { type: 'session.idle', properties: { sessionID: grandchildId } }
-    }))
+    await publishStatus({ type: 'session.idle', properties: { sessionID: grandchildId } })
     assertActivity(false)
     await act(async () => stale.resolve(snapshot([grandchildId])))
     assertActivity(false)
+
+    const staleIdle = Promise.withResolvers<Awaited<ReturnType<typeof getStatuses>>>()
+    getStatuses.mockReturnValueOnce(staleIdle.promise)
+    await pollStatuses()
+    await publishParentBusy()
+    expect(parentStatus()).toBe('running')
+    await act(async () => staleIdle.resolve(snapshot([])))
+    expect(parentStatus()).toBe('running')
+
+    const staleBusy = Promise.withResolvers<Awaited<ReturnType<typeof getStatuses>>>()
+    getStatuses.mockReturnValueOnce(staleBusy.promise)
+    await pollStatuses()
+    await publishStatus({ type: 'session.idle', properties: { sessionID: parent.sessionId } })
+    expect(parentStatus()).toBe('idle')
+    await act(async () => staleBusy.resolve(snapshot([parent.sessionId])))
+    expect(parentStatus()).toBe('idle')
+
+    const olderPoll = Promise.withResolvers<Awaited<ReturnType<typeof getStatuses>>>()
+    getStatuses.mockReturnValueOnce(olderPoll.promise).mockResolvedValueOnce(snapshot([parent.sessionId]))
+    await pollStatuses()
+    await pollStatuses()
+    expect(parentStatus()).toBe('running')
+    await act(async () => olderPoll.resolve(snapshot([])))
+    expect(parentStatus()).toBe('running')
+
+    const restoreSnapshot = Promise.withResolvers<Awaited<ReturnType<typeof getStatuses>>>()
+    getStatuses.mockReturnValueOnce(restoreSnapshot.promise)
+    await act(async () => { onRestored() })
+    await publishParentBusy()
+    await act(async () => restoreSnapshot.resolve(snapshot([])))
+    expect(parentStatus()).toBe('running')
   } finally {
     await act(async () => root.unmount())
     window.api = previousApi

@@ -15,6 +15,7 @@ export interface ToolCall {
   input?: string
   output?: string
   summary?: string
+  runningInBackground?: boolean
   backgroundShell?: BackgroundShell
   model?: string
   providerID?: string
