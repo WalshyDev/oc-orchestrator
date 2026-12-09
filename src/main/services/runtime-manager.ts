@@ -10,7 +10,7 @@ import { preferredOpenCodeMajor, SETTINGS_STORAGE_KEY } from '../../shared/setti
 import { database } from './database'
 import { detectOpenCode, opencodeEnvironment, type OpenCodeExecutable } from './opencode-installations'
 import { createReleasedOpenCode, waitForV2Migration } from './opencode-v2'
-import { prepareV2Database } from './opencode-v2-database'
+import { configureOpenCodeDatabase } from './opencode-v2-database'
 import type { RuntimeClient } from './runtime-client'
 import {
   createCompatTransport,
@@ -204,11 +204,11 @@ class RuntimeManager {
     const env = opencodeEnvironment(executable.command)
     env.OPENCODE_SESSION_ID = ''
     env.OCO_SESSION_ID = ''
-    let port = await this.getAvailablePort()
     const major = executable.major
+    await configureOpenCodeDatabase(env, major)
+    let port = await this.getAvailablePort()
     const password = env.OPENCODE_PASSWORD || env.OPENCODE_SERVER_PASSWORD || randomBytes(32).toString('base64url')
     if (major === 2) {
-      env.OPENCODE_DB = await prepareV2Database(env)
       env.OPENCODE_PASSWORD = password
       env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ plugins: [{ package: join(scripts, 'session-identity-v2'),
         options: { server: `http://127.0.0.1:${port}` } }] })

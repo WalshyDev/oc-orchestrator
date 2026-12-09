@@ -40,9 +40,19 @@ OCO checks the versions reported by `opencode` and `opencode2`. Set `OPENCODE_PA
 
 OCO checks message persistence on the OpenCode 1 API without calling a model. If the runtime drops message parts, OCO installs the `oco_message_part_compat_v1` SQLite trigger, restarts the runtime with event journaling enabled, and keeps prompt requests open in the background. This also applies to preview builds that use the OpenCode 1 API.
 
-OpenCode 2 uses a separate database. If its database doesn't exist, OCO takes a snapshot of the OpenCode 1 database, including committed changes in the SQLite write ahead log, and lets OpenCode 2 migrate it. The original database stays in use by OpenCode 1. Later OpenCode 1 turns and sessions don't sync into an existing OpenCode 2 database. Sign in to OAuth backed MCP servers again in OpenCode 2 if they report that they need authentication.
+By default, OpenCode 2 uses `opencode-v2.db`. If its database doesn't exist, OCO takes a snapshot of the OpenCode 1 database, including committed changes in the SQLite write ahead log, and lets OpenCode 2 migrate it. The original database stays in use by OpenCode 1. Later OpenCode 1 turns and sessions don't sync into an existing OpenCode 2 database. Sign in to OAuth backed MCP servers again in OpenCode 2 if they report that they need authentication.
 
 Session sharing, tool ID lists, in app runtime config edits, and the session todo list are available in OCO on OpenCode 1. For OpenCode 2, edit the OpenCode config file and use **View > Force Reload**.
+
+#### Use `opencode.db` for OpenCode 2
+
+Use this layout if another app reads OpenCode 2 usage from the standard `opencode.db` path. It keeps the existing OpenCode 2 sessions and leaves any OpenCode 1 history that hasn't already been copied in a separate database.
+
+1. Quit OCO, OpenCode, and any app with either database open. In `~/.local/share/opencode` (or `$XDG_DATA_HOME/opencode`), check that neither database has a `-wal`, `-shm`, or `-journal` file. If sidecars remain, open the database in SQLite and run `PRAGMA journal_mode=DELETE;` to checkpoint it. Check again before moving either file
+2. Copy the migrated `opencode-v2.db` to a temporary file in the same directory. Check that `opencode-v1.db` doesn't already exist, then rename `opencode.db` to `opencode-v1.db`. Rename the temporary copy to `opencode.db`. Keep the original `opencode-v2.db` as a backup
+3. Launch OCO with `OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB=1 oc-orchestrator`. Set **Default OpenCode version** to OpenCode 2 if you want new agents to use it
+
+Keep the flag set whenever you launch OCO with this layout. For standalone OpenCode 1 commands, set `OPENCODE_DB=opencode-v1.db`. If you use an older OCO build with this layout, set both `OPENCODE_DB=opencode-v1.db` and `OPENCODE_V2_DB=opencode.db` when launching OCO.
 
 ## Run
 
@@ -137,6 +147,7 @@ This repo currently installs dependencies with `legacy-peer-deps=true` via `.npm
 | `OPENCODE_PATH` | system PATH | Path to opencode binary |
 | `OPENCODE_V2_PATH` | `opencode2` on PATH | Path to the OpenCode 2 binary |
 | `OPENCODE_V2_DB` | `opencode-v2.db` in the OpenCode data directory | OpenCode 2 database. Use a different file from `OPENCODE_DB` |
+| `OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB` | — | Set to `1` to use a prepared `opencode.db` for OpenCode 2 and `opencode-v1.db` for OpenCode 1, overriding both database variables |
 | `OC_ORCHESTRATOR_DB_PATH` | `~/.oc-orchestrator/data.db` | SQLite database location |
 | `OC_ORCHESTRATOR_WORKTREE_ROOT` | `~/.oc-orchestrator/worktrees` | Worktree root directory |
 | `OC_ORCHESTRATOR_LOG_LEVEL` | `info` | Log level (debug, info, warn, error) |

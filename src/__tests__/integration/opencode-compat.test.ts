@@ -4,6 +4,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { openCodeEventFields, openCodeEventId } from '../../shared/opencode'
 import { SETTINGS_STORAGE_KEY } from '../../shared/settings'
 import type { RuntimeClient } from '../../main/services/runtime-client'
@@ -115,13 +116,14 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       return 'STREAM_OK'
     })()
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
-    const chunk = (delta: unknown, finish: string | null = null): void => {
+    const chunk = (delta?: unknown, finish: string | null = null): void => {
       const data = {
         id: 'completion_1',
         object: 'chat.completion.chunk',
         created: 1,
         model: 'compat',
-        choices: [{ index: 0, delta, finish_reason: finish }]
+        choices: delta === undefined ? [] : [{ index: 0, delta, finish_reason: finish }],
+        usage: delta === undefined ? { prompt_tokens: 17, completion_tokens: 5, total_tokens: 22 } : undefined
       }
       res.write(`data: ${JSON.stringify(data)}\n\n`)
     }
@@ -145,6 +147,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       chunk({ content: answer })
       chunk({}, 'stop')
     }
+    chunk()
     res.end('data: [DONE]\n\n')
   })
 
@@ -167,6 +170,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       vi.stubEnv(key, path)
     }
     vi.stubEnv('OPENCODE_CONFIG_CONTENT', undefined)
+    vi.stubEnv('OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB', undefined)
     await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve))
     const address = model.address()
     if (!address || typeof address === 'string') {
@@ -489,5 +493,76 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       ]))
       expect(await agentController.listSessionsByProject(folder, version)).toMatchObject([{ id: folderSession, directory: folder }])
     }
+  })
+
+  it.skipIf(!process.env.OPENCODE_V2_PATH)('resumes and launches OpenCode 2 sessions at opencode.db while V1 writes separately', { timeout: 120_000 }, async () => {
+    const project = mkdtempSync(join(root, 'cutover-project-'))
+    const previousV1 = join(project, 'opencode.db')
+    const splitV2 = join(project, 'opencode-v2.db')
+    vi.stubEnv('OPENCODE_DB', previousV1)
+    vi.stubEnv('OPENCODE_V2_DB', splitV2)
+    const sourceV1 = await runtimeManager.ensureRuntime(project, 1)
+    const existing = await agentController.launchAgent({
+      directory: project, runtimeMajor: 2, title: 'Existing OpenCode 2 history', model: 'compat/compat', prompt: 'compat-stream'
+    })
+    const source = runtimeManager.getRuntime(existing.runtimeId)!
+    await until(() => hasAnswer(source.client, existing.sessionId, 'STREAM_OK'))
+    await until(async () => !(await source.client.session.status()).data?.[existing.sessionId])
+    const v1Only = await agentController.launchAgent({ directory: project, runtimeMajor: 1, title: 'OpenCode 1 history after the split' })
+    await Promise.all([sourceV1.id, source.id].map((id) => agentController.stopRuntime(id)))
+
+    const dataHome = join(root, 'cutover-data')
+    const data = join(dataHome, 'opencode')
+    mkdirSync(data, { recursive: true })
+    const canonical = join(data, 'opencode.db')
+    const legacy = join(data, 'opencode-v1.db')
+    for (const [source, target] of [[splitV2, canonical], [previousV1, legacy]]) {
+      const db = new DatabaseSync(source, { readOnly: true })
+      try {
+        db.prepare('VACUUM INTO ?').run(target)
+      } finally {
+        db.close()
+      }
+    }
+    vi.stubEnv('XDG_DATA_HOME', dataHome)
+    vi.stubEnv('OC_ORCHESTRATOR_OPENCODE_V2_CANONICAL_DB', '1')
+
+    const resumed = await agentController.resumeAgent({ directory: project, sessionId: existing.sessionId })
+    expect(resumed).toMatchObject({ id: existing.id, runtimeMajor: 2 })
+    const v2 = runtimeManager.getRuntime(resumed.runtimeId)!
+    expect(await hasAnswer(v2.client, resumed.sessionId, 'STREAM_OK')).toBe(true)
+    await agentController.sendMessage(resumed.id, 'compat-resume')
+    await until(() => hasAnswer(v2.client, resumed.sessionId, 'RESUME_OK'))
+    await until(async () => !(await v2.client.session.status()).data?.[resumed.sessionId])
+
+    const fresh = await agentController.launchAgent({
+      directory: project, runtimeMajor: 2, title: 'New OpenCode 2 history', model: 'compat/compat', prompt: 'compat-stream'
+    })
+    await until(() => hasAnswer(v2.client, fresh.sessionId, 'STREAM_OK'))
+    await until(async () => !(await v2.client.session.status()).data?.[fresh.sessionId])
+
+    const v1 = await agentController.launchAgent({ directory: project, runtimeMajor: 1, title: 'New OpenCode 1 history' })
+    const read = (path: string, query: string, sessionId: string) => {
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        return db.prepare(query).get(sessionId)
+      } finally {
+        db.close()
+      }
+    }
+    const usage = `
+      SELECT SUM(json_extract(data, '$.tokens.input')) AS tokens
+      FROM session_message WHERE session_id = ? AND type = 'assistant'
+    `
+    expect(read(canonical, usage, resumed.sessionId)).toEqual({ tokens: 34 })
+    expect(read(canonical, usage, fresh.sessionId)).toEqual({ tokens: 17 })
+    expect(read(splitV2, usage, resumed.sessionId)).toEqual({ tokens: 17 })
+    expect(read(splitV2, usage, fresh.sessionId)).toEqual({ tokens: null })
+    const legacySession = 'SELECT id FROM session WHERE id = ?'
+    expect(read(legacy, legacySession, v1Only.sessionId)).toEqual({ id: v1Only.sessionId })
+    expect(read(canonical, legacySession, v1Only.sessionId)).toBeUndefined()
+    expect(read(legacy, legacySession, v1.sessionId)).toEqual({ id: v1.sessionId })
+    expect(read(canonical, legacySession, v1.sessionId)).toBeUndefined()
+    expect(read(previousV1, legacySession, v1.sessionId)).toBeUndefined()
   })
 })
