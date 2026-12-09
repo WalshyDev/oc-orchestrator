@@ -3011,9 +3011,24 @@ function upsertAgent(payload: AgentLaunchedPayload, initialStatus?: AgentStatus)
   }
 }
 
-function applyStatuses(statuses: AgentStatusesPayload): void {
-  for (const statusEntry of Object.values(statuses)) {
-    const agent = state.agents.get(statusEntry.agentId)
+function getAgentForStatusSnapshot(
+  sessionId: string, { agentId, runtimeId }: AgentStatusesPayload[string], revision: number
+): LiveAgent | undefined {
+  const agent = state.agents.get(agentId)
+  if (agent?.sessionId !== sessionId) return
+  if (!runtimeId) return agent
+  if (agent.runtimeId !== runtimeId) return
+
+  const activity = v2SessionActivity.get(runtimeId)
+  if (activity && (activity.snapshotRevision > revision
+    || (activity.eventRevisions.get(sessionId) ?? 0) > revision)) return
+
+  return agent
+}
+
+function applyStatuses(statuses: AgentStatusesPayload, revision: number): void {
+  for (const [sessionId, statusEntry] of Object.entries(statuses)) {
+    const agent = getAgentForStatusSnapshot(sessionId, statusEntry, revision)
     if (!agent) continue
 
     applySessionRetry(agent, statusEntry.status)
@@ -3097,8 +3112,8 @@ function reconcileStatuses(statuses: AgentStatusesPayload, revision: number): vo
   const activityChanged = applyV2ActivitySnapshots(statuses, revision)
   let changed = activityChanged
 
-  for (const statusEntry of Object.values(statuses)) {
-    const agent = state.agents.get(statusEntry.agentId)
+  for (const [sessionId, statusEntry] of Object.entries(statuses)) {
+    const agent = getAgentForStatusSnapshot(sessionId, statusEntry, revision)
     if (!agent) continue
 
     if (applySessionRetry(agent, statusEntry.status)) changed = true
@@ -4112,7 +4127,10 @@ export function useAgentStore(selectedAgentId: string | null = null) {
           if (!agent.runtimeId && restoredStatus !== 'completed' && restoredStatus !== 'errored') {
             restoredStatus = 'disconnected'
           }
-          upsertAgent(agent, restoredStatus)
+          const current = state.agents.get(agent.id)
+          const sameV2Session = agent.runtimeMajor === 2
+            && current?.sessionId === agent.sessionId && current.runtimeId === agent.runtimeId
+          upsertAgent(agent, sameV2Session ? undefined : restoredStatus)
           const liveAgent = state.agents.get(agent.id)
           if (liveAgent) {
             // Prefer labelIds; fall back to legacy labelId; fall back to legacy persistedStatus mapping
@@ -4168,7 +4186,7 @@ export function useAgentStore(selectedAgentId: string | null = null) {
 
       if (statusesResult.ok && statusesResult.data) {
         applyV2ActivitySnapshots(statusesResult.data, revision)
-        applyStatuses(statusesResult.data)
+        applyStatuses(statusesResult.data, revision)
         shouldEmit = true
       }
 
