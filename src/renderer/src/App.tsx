@@ -1921,7 +1921,7 @@ Then give me a brief summary of what the previous session was working on and whe
 
       {mcpAgentId && (
         <McpModal
-          key={mcpAgentId}
+          key={`mcp:${mcpAgentId}`}
           agentId={mcpAgentId}
           onClose={() => setMcpAgentId(null)}
         />

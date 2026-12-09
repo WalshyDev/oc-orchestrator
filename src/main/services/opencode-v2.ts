@@ -73,7 +73,16 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
     const { data: attempt } = await raw.integration.oauth.connect(
       { ...integration, methodID: method.id },
       { signal: AbortSignal.timeout(MCP_OAUTH_REQUEST_TIMEOUT_MS) }
-    )
+    ).catch((error: unknown) => {
+      if (error instanceof Error && /Redirect URI not allowed: http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/])/i.test(error.message)) {
+        throw Object.assign(new Error(
+          'The MCP server rejected OpenCode\'s local OAuth callback. Its administrator must allow this callback, ' +
+          'or provide an approved MCP endpoint for desktop clients.\n\n' +
+          error.message
+        ), { cause: error })
+      }
+      throw error
+    })
     const attemptRef = { ...integration, attemptID: attempt.attemptID }
     try {
       if (attempt.mode !== 'auto') throw new Error(`${input.name} requires signing in through OpenCode's /mcps.`)

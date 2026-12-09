@@ -160,6 +160,21 @@ describe('OpenCode 2 MCP sign-in', () => {
     if (outcome === 'cancelled during setup') expect(openBrowser).not.toHaveBeenCalled()
     expect(cancel).toHaveBeenCalledTimes(1)
   })
+
+  it('explains a rejected loopback callback without opening the browser or hiding other failures', async () => {
+    const { signIn, location, connect, cancel } = setup()
+    const openBrowser = vi.fn()
+    const options = { signal: new AbortController().signal, openBrowser, keepAlive: vi.fn() }
+    const rejection = new Error('Dynamic Client Registration rejected (HTTP 400): {"error":"invalid_client_metadata","error_description":"Redirect URI not allowed: http://127.0.0.1:53550/callback."}')
+    connect.mockRejectedValueOnce(rejection)
+    await expect(signIn({ name: 'wiki', ...location }, options)).rejects.toThrow('administrator must allow this callback')
+    expect(openBrowser).not.toHaveBeenCalled()
+    expect(cancel).not.toHaveBeenCalled()
+
+    const unavailable = new Error('Authorization server unavailable')
+    connect.mockRejectedValueOnce(unavailable)
+    await expect(signIn({ name: 'wiki', ...location }, options)).rejects.toBe(unavailable)
+  })
 })
 
 describe('OpenCode 2 tool events', () => {
