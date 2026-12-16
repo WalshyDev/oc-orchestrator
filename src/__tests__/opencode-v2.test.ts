@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { IntegrationAttempt, OpenCodeEvent, SessionMessageInfo } from '@opencode/client'
+import type { IntegrationAttempt, ModelInfo, OpenCodeEvent, SessionMessageInfo } from '@opencode/client'
 import { createReleasedOpenCode } from '../main/services/opencode-v2'
 import { v2Events, v2Message } from '../main/services/opencode-v2-events'
 
@@ -9,6 +9,50 @@ const previous: SessionMessageInfo = {
 }
 const prompt: SessionMessageInfo = { id: 'prompt', type: 'user', text: 'new question', time: { created: 2 } }
 const reply: SessionMessageInfo = { ...previous, id: 'reply', time: { created: 3 } }
+
+it('keeps model aliases distinct when listing and selecting models', async () => {
+  const location = { directory: process.cwd() }
+  const { client, raw } = createReleasedOpenCode('http://localhost', location.directory, 'test')
+  const standard: ModelInfo = {
+    id: 'model', modelID: 'model', providerID: 'test', name: 'Standard',
+    capabilities: { tools: false, input: ['text'], output: ['text'] },
+    variants: [], time: { released: 0 }, cost: [], status: 'active', enabled: true,
+    limit: { context: 1_000, output: 100 }
+  }
+  vi.spyOn(raw.provider, 'list').mockResolvedValue({ location, data: [
+    { id: 'test', name: 'Test Provider', activation: 'enabled', package: 'test' }
+  ] })
+  const fast = { ...standard, id: 'model-fast', name: 'Fast', body: { speed: 'fast' } }
+  vi.spyOn(raw.model, 'list').mockResolvedValue({ location, data: [standard, fast] })
+
+  const result = await client.config.providers({ directory: location.directory })
+
+  expect(result.data).toMatchObject({ providers: [{ id: 'test', models: {
+    model: { id: 'model', name: 'Standard' },
+    'model-fast': { id: 'model-fast', name: 'Fast' }
+  } }] })
+
+  vi.spyOn(raw.session, 'get').mockResolvedValue({
+    id: 'session', projectID: 'project', location, cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1, updated: 1 }
+  })
+  vi.spyOn(raw.model, 'default').mockResolvedValue({ location, data: fast })
+  vi.spyOn(raw.session, 'prompt').mockResolvedValue({
+    id: prompt.id, type: 'user', sessionID: 'session', time: prompt.time,
+    payload: { text: prompt.text }, delivery: 'queue'
+  })
+  const switchModel = vi.spyOn(raw.session, 'switchModel').mockResolvedValue(undefined)
+  for (const model of [undefined, { providerID: '', modelID: 'model-fast' }]) {
+    switchModel.mockClear()
+    await client.session.promptAsync({
+      sessionID: 'session', model, variant: 'high', parts: [{ type: 'text', text: prompt.text }]
+    })
+    expect(switchModel).toHaveBeenLastCalledWith({
+      sessionID: 'session', model: { providerID: 'test', id: 'model-fast', variant: 'high' }
+    }, undefined)
+  }
+})
 
 describe('OpenCode 2 synchronous prompt results', () => {
   it('returns only an assistant message after the submitted prompt', async () => {
