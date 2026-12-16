@@ -125,7 +125,7 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
     let selected: ModelRef | undefined = model && { providerID: model.providerID, id: model.modelID, variant }
     if (selected && !selected.providerID) {
       const { data } = await raw.model.list({ location: location() }, options)
-      const matches = data.filter((item) => item.enabled && item.modelID === selected?.id)
+      const matches = data.filter((item) => item.enabled && item.id === selected?.id)
       if (matches.length !== 1) throw new Error(`Select a provider for OpenCode model ${selected.id}`)
       selected.providerID = matches[0].providerID
     }
@@ -133,7 +133,7 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
     if (!selected) {
       const { data } = await raw.model.default({ location: location() }, options)
       if (!data) throw new Error('Select a model to use a model variant')
-      selected = { providerID: data.providerID, id: data.modelID, variant }
+      selected = { providerID: data.providerID, id: data.id, variant }
     }
     if (selected.id !== current?.id || selected.providerID !== current?.providerID || selected.variant !== current?.variant) {
       await raw.session.switchModel({ sessionID, model: selected }, options)
@@ -320,8 +320,8 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
         const scope = { location: location(input) }
         const [providers, models] = await Promise.all([raw.provider.list(scope, options), raw.model.list(scope, options)])
         return { data: { providers: providers.data.map(({ id, name }) => ({ id, name,
-          models: Object.fromEntries(models.data.filter((model) => model.enabled && model.providerID === id).map((model) => [model.modelID, {
-            id: model.modelID, name: model.name, limit: model.limit,
+          models: Object.fromEntries(models.data.filter((model) => model.enabled && model.providerID === id).map((model) => [model.id, {
+            id: model.id, name: model.name, limit: model.limit,
             variants: Object.fromEntries(model.variants.map(({ id, body }) => [id, body ?? {}]))
           }]))
         })) } }
