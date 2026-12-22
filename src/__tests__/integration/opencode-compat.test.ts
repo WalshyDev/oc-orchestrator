@@ -411,7 +411,7 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
     expect(await hasAnswer(restored.client, sessionId, 'RESUME_OK')).toBe(true)
   })
 
-  it('reports running shell jobs after their parent turn is idle', { timeout: 60_000 }, async ({ skip }) => {
+  it('reports running shell jobs and stops them after their parent turn is idle', { timeout: 60_000 }, async ({ skip }) => {
     if (!(await runtimeManager.installations()).some(({ major }) => major === 2)) return skip()
     const runtime = await runtimeManager.ensureRuntime(directory, 2)
     const jobEvents: Array<{ type: string; properties: unknown }> = []
@@ -462,9 +462,16 @@ describe.skipIf(!process.env.OPENCODE_INTEGRATION)('OpenCode conversation compat
       expect(await statuses()).toMatchObject({
         runningJobs: [expect.objectContaining({ id: second, status: 'running' })]
       })
-      writeFileSync(join(directory, '.finish-second'), '')
-      await until(() => sawJob(second, 'completed'))
+      await until(async () => !(await runtime.client.session.status()).data?.[sessionId])
+      const beforeStop = requests.length
+      await agentController.abortAgent(agent.id)
+      await until(() => sawJob(second, 'cancelled'))
       expect(await statuses()).toMatchObject({ runningJobs: [] })
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      expect(requests).toHaveLength(beforeStop)
+      expect((await messages(runtime.client, sessionId)).some(({ info, parts }) =>
+        info.synthetic && parts.some((part) => part.type === 'text' && part.text.includes(`id="${second}"`))
+      )).toBe(false)
     } finally {
       stream.stop()
       writeFileSync(join(directory, '.finish-first'), '')

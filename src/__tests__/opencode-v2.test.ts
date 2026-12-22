@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { IntegrationAttempt, ModelInfo, OpenCodeEvent, SessionMessageInfo } from '@opencode/client'
+import type { IntegrationAttempt, JobInfo, ModelInfo, OpenCodeEvent, SessionMessageInfo } from '@opencode/client'
 import { createReleasedOpenCode } from '../main/services/opencode-v2'
 import { v2Events, v2Message } from '../main/services/opencode-v2-events'
 
@@ -9,6 +9,80 @@ const previous: SessionMessageInfo = {
 }
 const prompt: SessionMessageInfo = { id: 'prompt', type: 'user', text: 'new question', time: { created: 2 } }
 const reply: SessionMessageInfo = { ...previous, id: 'reply', time: { created: 3 } }
+
+describe('OpenCode 2 stop', () => {
+  function setup() {
+    const { client, raw } = createReleasedOpenCode('http://localhost', process.cwd(), 'test')
+    const interrupt = vi.spyOn(raw.session, 'interrupt').mockResolvedValue({ interrupted: false })
+    const jobs: JobInfo[] = [
+      { id: 'shell', kind: 'shell', sessionID: 'session', shellID: 'shell', command: 'sleep 30',
+        status: 'running', time: { created: 1 } },
+      { id: 'nested', kind: 'codemode', sessionID: 'child', status: 'running', time: { created: 1 } }
+    ]
+    const list = vi.spyOn(raw.experimental.job, 'list').mockResolvedValue(jobs)
+    const cancel = vi.spyOn(raw.experimental.job, 'cancel').mockResolvedValue(undefined)
+    vi.spyOn(raw.server, 'info').mockResolvedValue({ version: '2.6.6' })
+    return { client, raw, interrupt, jobs, list, cancel }
+  }
+
+  it.each([
+    { interrupted: false, version: '2.6.6' },
+    { interrupted: true, version: '2.6.6' },
+    { interrupted: false, version: '2.6.6+build' },
+    { interrupted: false, version: '2.6.7-beta.1' },
+    { interrupted: false, version: '2.7.0-beta.1' }
+  ])('cancels background jobs on $version with active execution=$interrupted without waking the agent', async ({ interrupted, version }) => {
+    const { client, raw, interrupt, jobs, list, cancel } = setup()
+    interrupt.mockResolvedValue({ interrupted })
+    vi.spyOn(raw.server, 'info').mockResolvedValue({ version })
+    cancel.mockImplementation(async () => {
+      expect(interrupt).toHaveBeenCalledWith({ sessionID: 'session', resume: false }, expect.anything())
+    })
+    await client.session.abort({ sessionID: 'session', cancelJobs: true })
+    expect(list).toHaveBeenCalledWith({ sessionID: 'session', status: 'running', descendants: true }, expect.anything())
+    expect(cancel.mock.calls.map(([input]) => input)).toEqual(jobs.map(({ id }) => ({ id, quiet: true })))
+  })
+
+  it('still interrupts sessions with no background jobs on older servers', async () => {
+    const { client, raw, interrupt, list, cancel } = setup()
+    list.mockResolvedValue([])
+    vi.spyOn(raw.server, 'info').mockResolvedValue({ version: '2.4.5' })
+    await client.session.abort({ sessionID: 'session', cancelJobs: true })
+    expect(interrupt).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('attempts every cancellation and reports failures instead of claiming success', async () => {
+    const { client, cancel } = setup()
+    const pending = Promise.withResolvers<void>()
+    cancel.mockRejectedValueOnce(new Error('Cancellation failed'))
+    cancel.mockReturnValueOnce(pending.promise)
+    const stopped = client.session.abort({ sessionID: 'session', cancelJobs: true })
+    const result = expect(stopped).rejects.toThrow('Cancellation failed')
+    let settled = false
+    void stopped.catch(() => { settled = true })
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(2))
+    expect(settled).toBe(false)
+    pending.resolve()
+    await result
+    expect(cancel).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['2.4.5', '2.6.5', '2.6.5-rc.1', '2.6.6-rc.1', 'unknown'])('requires quiet cancellation support on %s before cancelling background jobs', async (version) => {
+    const { client, raw, cancel } = setup()
+    vi.spyOn(raw.server, 'info').mockResolvedValue({ version })
+    await expect(client.session.abort({ sessionID: 'session', cancelJobs: true })).rejects.toThrow('2.6.6')
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('preserves background jobs and interrupt behavior for stall recovery', async () => {
+    const { client, interrupt, list, cancel } = setup()
+    await client.session.abort({ sessionID: 'session' })
+    expect(interrupt).toHaveBeenCalledWith({ sessionID: 'session' }, undefined)
+    expect(list).not.toHaveBeenCalled()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+})
 
 it('keeps model aliases distinct when listing and selecting models', async () => {
   const location = { directory: process.cwd() }

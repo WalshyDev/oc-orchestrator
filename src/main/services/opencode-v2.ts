@@ -242,7 +242,29 @@ function adaptV2(raw: OpenCodeClient, directory: string): RuntimeClient {
         await wait(sessionID, options)
         return { data: true }
       },
-      abort: async ({ sessionID }, options) => ({ data: await raw.session.interrupt({ sessionID }, options) }),
+      abort: async ({ sessionID, cancelJobs }, options) => {
+        if (!cancelJobs) return { data: await raw.session.interrupt({ sessionID }, options) }
+        const request = { ...options, signal: AbortSignal.any([
+          AbortSignal.timeout(30_000), ...(options?.signal ? [options.signal] : [])
+        ]) }
+        const data = await raw.session.interrupt({ sessionID, resume: false }, request)
+        const jobs = await raw.experimental.job.list({ sessionID, status: 'running', descendants: true }, request)
+        if (jobs.length) {
+          const { version } = await raw.server.info(request)
+          const release = /^2\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?$/.exec(version)
+          const minor = Number(release?.[1])
+          const patch = Number(release?.[2])
+          if (!release || minor < 6 || (minor === 6 && (patch < 6 || (patch === 6 && release[3])))) {
+            throw new Error('Stopping background jobs without resuming the agent requires OpenCode 2.6.6 or later. Upgrade OpenCode and retry Stop.')
+          }
+          const results = await Promise.allSettled(jobs.map(({ id }) =>
+            raw.experimental.job.cancel({ id, quiet: true }, request)
+          ))
+          const failed = results.find((result) => result.status === 'rejected')
+          if (failed?.status === 'rejected') throw failed.reason
+        }
+        return { data }
+      },
       share: async () => { throw new Error('OpenCode 2 does not expose session sharing through its server API') },
       todo: async () => ({ data: [] })
     },
