@@ -713,7 +713,7 @@ class AgentController {
     await this.beginUserAction(agentId)
 
     const runtime = await this.ensureRuntimeForAgent(handle)
-    await this.abortSession(handle, runtime)
+    await this.abortSession(handle, runtime, true)
   }
 
   async recoverStalledAgent(
@@ -881,12 +881,13 @@ class AgentController {
     return (this.lastUserActionAt.get(agentId) ?? 0) > observedLastActivityAt
   }
 
-  private async abortSession(handle: AgentHandle, runtime: RuntimeInfo): Promise<void> {
+  private async abortSession(handle: AgentHandle, runtime: RuntimeInfo, cancelJobs = false): Promise<void> {
     runtimeManager.touchRuntimeActivity(runtime.id)
 
     await runtime.client.session.abort({
       sessionID: handle.sessionId,
-      directory: handle.directory
+      directory: handle.directory,
+      ...(cancelJobs && { cancelJobs })
     })
   }
 

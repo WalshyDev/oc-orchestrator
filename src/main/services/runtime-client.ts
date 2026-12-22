@@ -84,7 +84,7 @@ export interface RuntimeClient {
     promptAsync: Op<Session['promptAsync']>
     command: Op<Session['command']>
     summarize: Op<Session['summarize']>
-    abort: Op<Session['abort']>
+    abort: (input: Input<Session['abort']> & { cancelJobs?: boolean }, options?: RuntimeRequestOptions) => ReturnType<Op<Session['abort']>>
     share: Op<Session['share']>
     todo: Op<Session['todo']>
   }

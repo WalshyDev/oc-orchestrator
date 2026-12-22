@@ -34,6 +34,8 @@ npm install -g oc-orchestrator
 
 Requires [OpenCode](https://github.com/anomalyco/opencode) 1 or 2.
 
+Stopping background jobs on OpenCode 2 requires version 2.6.6 or later. Older versions still interrupt active execution, but Stop reports an upgrade error if background jobs remain.
+
 ### OpenCode versions
 
 OCO checks the versions reported by `opencode` and `opencode2`. Set `OPENCODE_PATH` or `OPENCODE_V2_PATH` to use a specific executable. OCO also looks for `opencode-v2` if it reports a 2.x version. When both versions are installed, **Default OpenCode version** in General Settings selects the version for new sessions. It starts on OpenCode 1. Choose **OpenCode version** in **Launch Agent** to override it for that launch. If only one version is installed, OCO uses that version for new sessions. Each agent keeps its version across restarts, and agents can use both versions in the same directory.
